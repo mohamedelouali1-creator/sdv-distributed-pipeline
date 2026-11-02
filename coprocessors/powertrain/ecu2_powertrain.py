@@ -12,7 +12,9 @@ import time
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "common")))
 
+import sdv_pb2
 import sdv_protocol as p
+from telemetry import TelemetryPublisher
 
 
 def format_message(msg):
@@ -41,13 +43,26 @@ def main():
         default=1.0,
         help="print rate in Hz (0 = print every message)",
     )
+    parser.add_argument("--gateway", default="127.0.0.1:50051")
+    parser.add_argument("--telemetry-rate", type=float, default=10.0)
     args = parser.parse_args()
     min_interval = 1.0 / args.rate if args.rate > 0 else 0.0
+    telemetry_period = (
+        1.0 / args.telemetry_rate if args.telemetry_rate > 0 else 0.0
+    )
 
     sock = p.open_socket(p.DOMAIN_POWERTRAIN)
-    print(f"ECU2 Powertrain listening on {p.HOST}:{p.DOMAIN_PORTS[p.DOMAIN_POWERTRAIN]}")
+    telemetry = TelemetryPublisher(args.gateway, "ECU2")
+    telemetry.start()
+    print(
+        f"ECU2 Powertrain listening on {p.HOST}:{p.DOMAIN_PORTS[p.DOMAIN_POWERTRAIN]} "
+        f"| telemetry -> {args.gateway}",
+        flush=True,
+    )
     reassembler = p.Reassembler()
     last_print = 0.0
+    last_telemetry = 0.0
+    telemetry_seq = 0
 
     try:
         while True:
@@ -56,6 +71,27 @@ def main():
             if msg is None or msg["domain"] != p.DOMAIN_POWERTRAIN:
                 continue
             now = time.monotonic()
+            if telemetry_period and now - last_telemetry >= telemetry_period:
+                last_telemetry = now
+                telemetry_seq += 1
+                wheels = msg["wheel_speed"]
+                telemetry.submit(
+                    sdv_pb2.TelemetryFrame(
+                        powertrain=sdv_pb2.PowertrainTelemetry(
+                            seq=telemetry_seq,
+                            sim_time=msg["time"],
+                            rpm=msg["rpm"],
+                            gear=msg["gear"],
+                            wheel_fl=wheels[0],
+                            wheel_fr=wheels[1],
+                            wheel_rl=wheels[2],
+                            wheel_rr=wheels[3],
+                            throttle=msg["throttle"],
+                            brake=msg["brake"],
+                            torque_nm=msg["torque_nm"],
+                        )
+                    )
+                )
             if min_interval and now - last_print < min_interval:
                 continue
             last_print = now

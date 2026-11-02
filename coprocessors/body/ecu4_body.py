@@ -11,7 +11,9 @@ import time
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "common")))
 
+import sdv_pb2
 import sdv_protocol as p
+from telemetry import TelemetryPublisher
 
 INDICATOR_NAMES = {0: "off", 1: "right", 2: "left"}
 WIPER_NAMES = {0: "down", 1: "slow", 2: "normal", 3: "fast"}
@@ -44,13 +46,24 @@ def main():
         default=1.0,
         help="print rate in Hz (0 = print every message)",
     )
+    parser.add_argument("--gateway", default="127.0.0.1:50051")
+    parser.add_argument("--heartbeat", type=float, default=1.0)
     args = parser.parse_args()
     min_interval = 1.0 / args.rate if args.rate > 0 else 0.0
 
     sock = p.open_socket(p.DOMAIN_BODY)
-    print(f"ECU4 Body listening on {p.HOST}:{p.DOMAIN_PORTS[p.DOMAIN_BODY]}")
+    telemetry = TelemetryPublisher(args.gateway, "ECU4")
+    telemetry.start()
+    print(
+        f"ECU4 Body listening on {p.HOST}:{p.DOMAIN_PORTS[p.DOMAIN_BODY]} "
+        f"| telemetry -> {args.gateway}",
+        flush=True,
+    )
     reassembler = p.Reassembler()
     last_print = 0.0
+    last_body = None
+    last_body_time = 0.0
+    telemetry_seq = 0
 
     try:
         while True:
@@ -59,6 +72,32 @@ def main():
             if msg is None or msg["domain"] != p.DOMAIN_BODY:
                 continue
             now = time.monotonic()
+            signature = (
+                msg["indicator"], msg["hazard"], msg["dipped"], msg["antifog"],
+                msg["wiper"], tuple(msg["door_open"]),
+                tuple(msg["window_position"]), tuple(msg["door_locked"]),
+            )
+            if (signature != last_body
+                    or now - last_body_time >= args.heartbeat):
+                last_body = signature
+                last_body_time = now
+                telemetry_seq += 1
+                telemetry.submit(
+                    sdv_pb2.TelemetryFrame(
+                        body=sdv_pb2.BodyTelemetry(
+                            seq=telemetry_seq,
+                            sim_time=msg["time"],
+                            indicator=msg["indicator"],
+                            hazard=msg["hazard"],
+                            dipped=msg["dipped"],
+                            antifog=msg["antifog"],
+                            wiper=msg["wiper"],
+                            door_open=msg["door_open"],
+                            window_position=msg["window_position"],
+                            door_locked=msg["door_locked"],
+                        )
+                    )
+                )
             if min_interval and now - last_print < min_interval:
                 continue
             last_print = now

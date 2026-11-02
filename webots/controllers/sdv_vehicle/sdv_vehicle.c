@@ -13,7 +13,7 @@
  * Control plane (UDP loopback):
  *   ECU 1 -> controller: 6010   controller -> ECU 1: 6011
  *
- * Decision making lives in the HCP, command computation in ECU 1.
+ * Decision making lives in the Decision Maker, command validation in ECU 1.
  */
 
 #include <webots/camera.h>

@@ -8,10 +8,9 @@ inside the Webots controller:
     LiDAR        -> obstacle angle + distance
     radar        -> nearest target + time-to-collision
 
-It then publishes BOTH the raw frames and the processed signals to the
-abstraction gateway over gRPC at a fixed 20 Hz. The gateway forwards them to
-the HCP for the decision, and the raw signals are available for monitoring
-applications.
+    It sends the processed signals directly to the Decision Maker over gRPC at
+    a fixed 20 Hz, publishes ADAS telemetry to the abstraction gateway, and
+    optionally keeps raw frames available to monitoring applications.
 
 The receiver/publisher runs in its own thread so the camera/LiDAR/radar
 ingestion and the gRPC publication never depend on how fast matplotlib draws.
@@ -38,6 +37,7 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..",
 import sdv_pb2
 import sdv_pb2_grpc
 import sdv_protocol as p
+from telemetry import TelemetryPublisher
 
 LINE_REF_BGR = (95, 187, 203)  # same reference as the former C controller
 LINE_COLOR_TOLERANCE = 30
@@ -118,11 +118,11 @@ class AngleFilter:
         return sum(self.values) / len(self.values)
 
 
-class PerceptionPublisher(threading.Thread):
+class DecisionPublisher(threading.Thread):
     def __init__(self, target):
         super().__init__(daemon=True)
         self._queue = queue.Queue(maxsize=2)
-        self._stub = sdv_pb2_grpc.PerceptionIngestStub(
+        self._stub = sdv_pb2_grpc.DecisionIngestStub(
             grpc.insecure_channel(target)
         )
         self._last_error = 0.0
@@ -154,7 +154,7 @@ class PerceptionPublisher(threading.Thread):
                 if now - self._last_error >= 1.0:
                     self._last_error = now
                     print(
-                        f"[ECU3-ADAS] gateway publish failed: {exc.code().name}",
+                        f"[ECU3-ADAS] decision publish failed: {exc.code().name}",
                         file=sys.stderr,
                         flush=True,
                     )
@@ -243,14 +243,42 @@ def build_perception_frame(state, seq, include_front, include_chase, include_lid
     return frame
 
 
+def build_adas_telemetry(state, seq):
+    line = state["line_angle"]
+    obs_angle = state["obstacle_angle"]
+    obs_dist = state["obstacle_distance"]
+    return sdv_pb2.TelemetryFrame(
+        adas=sdv_pb2.AdasTelemetry(
+            seq=seq,
+            sim_time=state["time"],
+            yellow_line_angle=line if line is not None else float("nan"),
+            line_detected=line is not None,
+            obstacle_angle=obs_angle if obs_angle is not None else float("nan"),
+            obstacle_distance=obs_dist if obs_dist is not None else float("nan"),
+            obstacle_detected=obs_angle is not None,
+            radar_count=0,
+            radar_nearest_distance=float("nan"),
+            radar_nearest_speed=float("nan"),
+            radar_nearest_azimuth=float("nan"),
+            radar_ttc=float("nan"),
+            camera_seq=state["camera_seq"],
+            lidar_seq=state["lidar_seq"],
+            frame_seq=state["frame_seq"],
+        )
+    )
+
+
 class AdasReceiver(threading.Thread):
     """UDP ingestion + perception processing + fixed-rate gRPC publication."""
 
-    def __init__(self, publisher, print_interval, monitoring_publisher=None, raw_rate=0.0):
+    def __init__(self, publisher, print_interval, monitoring_publisher=None,
+                 raw_rate=0.0, telemetry_publisher=None):
         super().__init__(name="ecu3-receiver", daemon=True)
         self.publisher = publisher
         self.print_interval = print_interval
         self.monitoring_publisher = monitoring_publisher
+        self.telemetry_publisher = telemetry_publisher
+        self._telemetry_seq = 0
         self.raw_rate = float(raw_rate) if raw_rate else 0.0
         self._raw_seq = 0
         self._last_raw_publish = 0.0
@@ -478,7 +506,13 @@ class AdasReceiver(threading.Thread):
             )
             self._publish_index += 1
             self._published_frame_seq = self.state["frame_seq"]
+            telemetry_frame = None
+            if self.telemetry_publisher is not None:
+                self._telemetry_seq += 1
+                telemetry_frame = build_adas_telemetry(self.state, self._telemetry_seq)
         self.publisher.submit(frame)
+        if telemetry_frame is not None:
+            self.telemetry_publisher.submit(telemetry_frame)
 
     def _maybe_publish(self):
         # fallback: if lidar missing for a frame, publish after ~15 ms
@@ -544,9 +578,10 @@ def main():
         default=5.0,
         help="duration of the --save headless capture",
     )
+    parser.add_argument("--dm", default="127.0.0.1:50052")
     parser.add_argument("--gateway", default="127.0.0.1:50051")
     parser.add_argument(
-        "--no-grpc", action="store_true", help="disable publishing to the gateway"
+        "--no-grpc", action="store_true", help="disable control and telemetry publication"
     )
     parser.add_argument(
         "--raw-rate", type=float, default=0.0, help="monitoring raw publish rate Hz (0=disabled)"
@@ -588,10 +623,16 @@ def main():
             pass
 
     publisher = None
+    telemetry_publisher = None
     if not args.no_grpc:
-        publisher = PerceptionPublisher(args.gateway)
+        publisher = DecisionPublisher(args.dm)
         publisher.start()
-        print(f"ECU3 publishing raw+processed perception to {args.gateway}")
+        telemetry_publisher = TelemetryPublisher(args.gateway, "ECU3")
+        telemetry_publisher.start()
+        print(
+            f"ECU3 decisions -> {args.dm} | telemetry -> {args.gateway}",
+            flush=True,
+        )
 
     monitoring_publisher = None
     if not args.no_grpc and args.raw_rate and args.raw_rate > 0:
@@ -599,7 +640,10 @@ def main():
         monitoring_publisher.start()
         print(f"ECU3 publishing monitoring at {args.raw_rate}Hz")
 
-    receiver = AdasReceiver(publisher, print_interval, monitoring_publisher, args.raw_rate)
+    receiver = AdasReceiver(
+        publisher, print_interval, monitoring_publisher, args.raw_rate,
+        telemetry_publisher,
+    )
     receiver.start()
     print(f"ECU3 ADAS listening on {p.HOST}:{p.DOMAIN_PORTS[p.DOMAIN_ADAS]}")
 

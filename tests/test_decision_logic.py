@@ -1,7 +1,7 @@
 import math, random, sys
 sys.path.insert(0, 'common')
 sys.path.insert(0, 'hcp')
-import hcp_placeholder as hcp
+import decision_maker as dm
 
 def ref_set_steering(state, wheel):
     s = state['steering']
@@ -67,11 +67,11 @@ def run():
     maxerr = 0.0
     for trial in range(10000):
         # random reset state
-        h = hcp.Hcp.__new__(hcp.Hcp)
+        h = dm.DecisionMaker.__new__(dm.DecisionMaker)
         # init minimal
         h._base_speed = 50.0
         h._steering_state = random.uniform(-0.5, 0.5)
-        h._pid = hcp.LinePID()
+        h._pid = dm.LinePID()
         # sync pid state
         ref_pid = {'old': 0.0, 'integral': 0.0, 'reset_needed': False}
         # align pid internals with hcp pid

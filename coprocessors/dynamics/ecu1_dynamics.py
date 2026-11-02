@@ -1,16 +1,17 @@
 #!/usr/bin/env python3
 """ECU 1 - Dynamics / vehicle command.
 
-Receives the abstract decision from the HCP (through the abstraction gateway),
-computes the low-level actuation (steering slew, speed PI, automatic gear) and
-sends it to the Webots controller over UDP 6010.
+Receives the decision directly from the Decision Maker, applies the final
+safety clamp and forwards the command to the Webots controller over UDP 6010.
+It also publishes dynamics telemetry to the abstraction gateway.
 
 Inputs:
-    UDP 6001 : raw dynamics (monitoring + current speed)
+    UDP 6001 : raw dynamics (telemetry + current speed)
     UDP 6011 : fast control feedback (speed, rpm, gear, steering)
-    gRPC     : VehicleCommandService, HCP decision via the gateway
+    gRPC     : VehicleCommandService, Decision Maker command
 Output:
     UDP 6010 : SdvCommand to the Webots controller
+    gRPC     : DynamicsTelemetry to the gateway
 """
 
 import argparse
@@ -29,6 +30,7 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..",
 import sdv_pb2
 import sdv_pb2_grpc
 import sdv_protocol as p
+from telemetry import TelemetryPublisher
 
 
 class CommandService(sdv_pb2_grpc.VehicleCommandServiceServicer):
@@ -53,12 +55,20 @@ class CommandService(sdv_pb2_grpc.VehicleCommandServiceServicer):
             pass
 
     def SendCommand(self, request, context):
+        command = sdv_pb2.VehicleCommand(
+            seq=request.seq,
+            sim_time=request.sim_time,
+            steering_angle=clamp(float(request.steering_angle), -0.5, 0.5),
+            target_speed_kmh=clamp(float(request.target_speed_kmh), 0.0, 250.0),
+            enabled=bool(request.enabled),
+            frame_seq=request.frame_seq,
+        )
         with self.lock:
-            self.command = request
+            self.command = command
             self.received_at = time.monotonic()
             self.count += 1
             seq = self.count
-        self._send(request, seq)
+        self._send(command, seq)
         return sdv_pb2.Ack(ok=True, message="command accepted")
 
     def latest(self):
@@ -88,6 +98,8 @@ def drain_dynamics(sock, reassembler, state):
         if math.isfinite(speed):
             state["speed_kmh"] = speed
             state["speed_time"] = time.monotonic()
+        state["dynamics"] = msg
+        state["dynamics_time"] = time.monotonic()
 
 
 def drain_feedback(sock, state):
@@ -117,6 +129,8 @@ def main():
 
     parser = argparse.ArgumentParser(description="SDV ECU1 - Dynamics / command")
     parser.add_argument("--grpc-listen", default="127.0.0.1:50053")
+    parser.add_argument("--gateway", default="127.0.0.1:50051")
+    parser.add_argument("--telemetry-rate", type=float, default=20.0)
     parser.add_argument("--command-timeout", type=float, default=0.5)
     parser.add_argument("--disabled-brake", type=float, default=0.4)
     parser.add_argument("--rate", type=float, default=1.0)
@@ -136,19 +150,26 @@ def main():
         "speed_time": 0.0,
         "feedback": None,
         "feedback_time": 0.0,
+        "dynamics": None,
+        "dynamics_time": 0.0,
     }
 
     server, service = start_grpc(args.grpc_listen, command_sock, command_addr)
+    telemetry = TelemetryPublisher(args.gateway, "ECU1")
+    telemetry.start()
     print(
         f"[ECU1] gRPC on {args.grpc_listen} | dynamics :{p.DOMAIN_PORTS[p.DOMAIN_DYNAMICS]} "
-        f"| feedback :{p.FEEDBACK_PORT} | commands -> :{p.COMMAND_PORT}",
+        f"| feedback :{p.FEEDBACK_PORT} | commands -> :{p.COMMAND_PORT} "
+        f"| telemetry -> {args.gateway}",
         flush=True,
     )
 
     last_steer = 0.0
     seq = 0
     last_print = 0.0
-    _ = time.monotonic()
+    last_telemetry = 0.0
+    telemetry_seq = 0
+    telemetry_period = 1.0 / args.telemetry_rate if args.telemetry_rate > 0 else 0.0
 
     period = 0.02  # 50 Hz command computation
     next_tick = time.monotonic()
@@ -167,7 +188,7 @@ def main():
             target_speed = float(cmd.target_speed_kmh) if cmd is not None else 0.0
             target_steer = float(cmd.steering_angle) if cmd is not None else last_steer
 
-            # Relay the HCP decision; actuation (cruising speed, brake, slew) is
+            # Relay the DM decision; actuation (cruising speed, brake, slew) is
             # performed by the Webots controller, like autonomous_vehicle.c.
             if not math.isfinite(target_steer):
                 target_steer = 0.0
@@ -183,14 +204,46 @@ def main():
             # else: stop sending -> controller watchdog triggers fail-safe (B2)
 
             now = time.monotonic()
+            dynamics = state["dynamics"]
+            if (dynamics is not None and telemetry_period > 0
+                    and now - last_telemetry >= telemetry_period):
+                last_telemetry = now
+                telemetry_seq += 1
+                pos = dynamics["position"]
+                rpy = dynamics["orientation"]
+                vel = dynamics["velocity"]
+                omega = dynamics["angular_velocity"]
+                telemetry.submit(
+                    sdv_pb2.TelemetryFrame(
+                        dynamics=sdv_pb2.DynamicsTelemetry(
+                            seq=telemetry_seq,
+                            sim_time=dynamics["time"],
+                            position_x=pos[0],
+                            position_y=pos[1],
+                            position_z=pos[2],
+                            roll=rpy[0],
+                            pitch=rpy[1],
+                            yaw=rpy[2],
+                            velocity_x=vel[0],
+                            velocity_y=vel[1],
+                            velocity_z=vel[2],
+                            angular_x=omega[0],
+                            angular_y=omega[1],
+                            angular_z=omega[2],
+                            speed_kmh=dynamics["speed_kmh"],
+                        )
+                    )
+                )
+
             if args.rate > 0 and now - last_print >= 1.0 / args.rate:
                 last_print = now
                 speed = state["speed_kmh"]
                 rpm = state["feedback"]["rpm"] if state["feedback"] is not None else float("nan")
+                rpm_text = f"{rpm:.0f}" if math.isfinite(rpm) else "n/a"
                 print(
                     f"[ECU1] v={speed:5.1f}km/h target={target_speed:5.1f} "
                     f"steer={steer:+.3f}rad enabled={enabled} "
-                    f"rpm={rpm:6.0f} hcp_age={min(age, 99.0):.2f}s "
+                    f"rpm={rpm_text:>6} dm_age={min(age, 99.0):.2f}s "
                     f"{'SAFE-STOP' if timeout else ('RUN' if enabled else 'DISABLED')}",
                     flush=True,
                 )

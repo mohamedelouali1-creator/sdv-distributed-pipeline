@@ -25,7 +25,7 @@ if _version_not_supported:
     )
 
 
-class PerceptionIngestStub(object):
+class DecisionIngestStub(object):
     """Missing associated documentation comment in .proto file."""
 
     def __init__(self, channel):
@@ -35,13 +35,13 @@ class PerceptionIngestStub(object):
             channel: A grpc.Channel.
         """
         self.Ingest = channel.unary_unary(
-                '/sdv.PerceptionIngest/Ingest',
+                '/sdv.DecisionIngest/Ingest',
                 request_serializer=sdv__pb2.PerceptionFrame.SerializeToString,
                 response_deserializer=sdv__pb2.Ack.FromString,
                 _registered_method=True)
 
 
-class PerceptionIngestServicer(object):
+class DecisionIngestServicer(object):
     """Missing associated documentation comment in .proto file."""
 
     def Ingest(self, request, context):
@@ -51,7 +51,7 @@ class PerceptionIngestServicer(object):
         raise NotImplementedError('Method not implemented!')
 
 
-def add_PerceptionIngestServicer_to_server(servicer, server):
+def add_DecisionIngestServicer_to_server(servicer, server):
     rpc_method_handlers = {
             'Ingest': grpc.unary_unary_rpc_method_handler(
                     servicer.Ingest,
@@ -60,13 +60,13 @@ def add_PerceptionIngestServicer_to_server(servicer, server):
             ),
     }
     generic_handler = grpc.method_handlers_generic_handler(
-            'sdv.PerceptionIngest', rpc_method_handlers)
+            'sdv.DecisionIngest', rpc_method_handlers)
     server.add_generic_rpc_handlers((generic_handler,))
-    server.add_registered_method_handlers('sdv.PerceptionIngest', rpc_method_handlers)
+    server.add_registered_method_handlers('sdv.DecisionIngest', rpc_method_handlers)
 
 
  # This class is part of an EXPERIMENTAL API.
-class PerceptionIngest(object):
+class DecisionIngest(object):
     """Missing associated documentation comment in .proto file."""
 
     @staticmethod
@@ -83,7 +83,7 @@ class PerceptionIngest(object):
         return grpc.experimental.unary_unary(
             request,
             target,
-            '/sdv.PerceptionIngest/Ingest',
+            '/sdv.DecisionIngest/Ingest',
             sdv__pb2.PerceptionFrame.SerializeToString,
             sdv__pb2.Ack.FromString,
             options,
@@ -157,6 +157,78 @@ class VehicleCommandService(object):
             target,
             '/sdv.VehicleCommandService/SendCommand',
             sdv__pb2.VehicleCommand.SerializeToString,
+            sdv__pb2.Ack.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+
+class TelemetryIngestStub(object):
+    """Missing associated documentation comment in .proto file."""
+
+    def __init__(self, channel):
+        """Constructor.
+
+        Args:
+            channel: A grpc.Channel.
+        """
+        self.Publish = channel.unary_unary(
+                '/sdv.TelemetryIngest/Publish',
+                request_serializer=sdv__pb2.TelemetryFrame.SerializeToString,
+                response_deserializer=sdv__pb2.Ack.FromString,
+                _registered_method=True)
+
+
+class TelemetryIngestServicer(object):
+    """Missing associated documentation comment in .proto file."""
+
+    def Publish(self, request, context):
+        """Missing associated documentation comment in .proto file."""
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+
+def add_TelemetryIngestServicer_to_server(servicer, server):
+    rpc_method_handlers = {
+            'Publish': grpc.unary_unary_rpc_method_handler(
+                    servicer.Publish,
+                    request_deserializer=sdv__pb2.TelemetryFrame.FromString,
+                    response_serializer=sdv__pb2.Ack.SerializeToString,
+            ),
+    }
+    generic_handler = grpc.method_handlers_generic_handler(
+            'sdv.TelemetryIngest', rpc_method_handlers)
+    server.add_generic_rpc_handlers((generic_handler,))
+    server.add_registered_method_handlers('sdv.TelemetryIngest', rpc_method_handlers)
+
+
+ # This class is part of an EXPERIMENTAL API.
+class TelemetryIngest(object):
+    """Missing associated documentation comment in .proto file."""
+
+    @staticmethod
+    def Publish(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/sdv.TelemetryIngest/Publish',
+            sdv__pb2.TelemetryFrame.SerializeToString,
             sdv__pb2.Ack.FromString,
             options,
             channel_credentials,

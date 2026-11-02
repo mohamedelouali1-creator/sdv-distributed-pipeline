@@ -3,7 +3,7 @@ syntax = "proto3";
 package sdv;
 
 // ---------------------------------------------------------------------------
-// ECU3 -> HCP : raw sensors + processed perception
+// ECU3 -> Decision Maker : processed perception for the control loop
 // ---------------------------------------------------------------------------
 
 message RadarTarget {
@@ -52,12 +52,12 @@ message Ack {
   string message = 2;
 }
 
-service PerceptionIngest {
+service DecisionIngest {
   rpc Ingest(PerceptionFrame) returns (Ack);
 }
 
 // ---------------------------------------------------------------------------
-// HCP -> ECU1 : driving decision / target command
+// Decision Maker -> ECU1 : driving decision / target command
 // ---------------------------------------------------------------------------
 
 message VehicleCommand {
@@ -71,6 +71,97 @@ message VehicleCommand {
 
 service VehicleCommandService {
   rpc SendCommand(VehicleCommand) returns (Ack);
+}
+
+// ---------------------------------------------------------------------------
+// Telemetry path (scalars only, normalized by the gateway)
+// ---------------------------------------------------------------------------
+
+message DynamicsTelemetry {
+  uint64 seq = 1;
+  double sim_time = 2;
+  double position_x = 3;
+  double position_y = 4;
+  double position_z = 5;
+  double roll = 6;
+  double pitch = 7;
+  double yaw = 8;
+  double velocity_x = 9;
+  double velocity_y = 10;
+  double velocity_z = 11;
+  double angular_x = 12;
+  double angular_y = 13;
+  double angular_z = 14;
+  double speed_kmh = 15;
+}
+
+message PowertrainTelemetry {
+  uint64 seq = 1;
+  double sim_time = 2;
+  double rpm = 3;
+  int32 gear = 4;
+  double wheel_fl = 5;  // rad/s
+  double wheel_fr = 6;  // rad/s
+  double wheel_rl = 7;  // rad/s
+  double wheel_rr = 8;  // rad/s
+  double throttle = 9;
+  double brake = 10;
+  double torque_nm = 11;
+}
+
+message AdasTelemetry {
+  uint64 seq = 1;
+  double sim_time = 2;
+  double yellow_line_angle = 3;  // rad
+  bool line_detected = 4;
+  double obstacle_angle = 5;     // rad
+  double obstacle_distance = 6;  // m
+  bool obstacle_detected = 7;
+  uint32 radar_count = 8;
+  double radar_nearest_distance = 9;
+  double radar_nearest_speed = 10;
+  double radar_nearest_azimuth = 11;
+  double radar_ttc = 12;
+  uint64 camera_seq = 13;
+  uint64 lidar_seq = 14;
+  uint64 frame_seq = 15;
+}
+
+message BodyTelemetry {
+  uint64 seq = 1;
+  double sim_time = 2;
+  uint32 indicator = 3;  // 0=off, 1=right, 2=left
+  bool hazard = 4;
+  bool dipped = 5;
+  bool antifog = 6;
+  uint32 wiper = 7;      // 0=down, 1=slow, 2=normal, 3=fast
+  repeated bool door_open = 8;
+  repeated uint32 window_position = 9;
+  repeated bool door_locked = 10;
+}
+
+message DecisionTelemetry {
+  uint64 seq = 1;
+  double sim_time = 2;
+  double steering_angle = 3;     // rad
+  double target_speed_kmh = 4;
+  bool enabled = 5;
+  uint64 frame_seq = 6;
+  string mode = 7;               // NORMAL, OBSTACLE, STOP, FAILSAFE
+}
+
+message TelemetryFrame {
+  oneof data {
+    DynamicsTelemetry dynamics = 1;
+    PowertrainTelemetry powertrain = 2;
+    AdasTelemetry adas = 3;
+    BodyTelemetry body = 4;
+    DecisionTelemetry decision = 5;
+  }
+}
+
+service TelemetryIngest {
+  rpc Publish(TelemetryFrame) returns (Ack);
 }
 
 // ---------------------------------------------------------------------------
