@@ -1,0 +1,89 @@
+syntax = "proto3";
+
+package sdv;
+
+// ---------------------------------------------------------------------------
+// ECU3 -> HCP : raw sensors + processed perception
+// ---------------------------------------------------------------------------
+
+message RadarTarget {
+  double distance = 1;   // m
+  double speed = 2;      // m/s (relative radial speed)
+  double azimuth = 3;    // rad
+  double power = 4;      // dBm
+}
+
+message RawFrame {
+  uint32 width = 1;
+  uint32 height = 2;
+  uint32 channels = 3;
+  double fov = 4;        // rad
+  bytes data = 5;        // BGRA8 for cameras, little-endian float32 for LiDAR
+}
+
+message ProcessedPerception {
+  double yellow_line_angle = 1;  // rad, NaN when no line
+  bool line_detected = 2;
+  double obstacle_angle = 3;     // rad, NaN when no obstacle
+  double obstacle_distance = 4;  // m, NaN when no obstacle
+  bool obstacle_detected = 5;
+  uint32 radar_count = 6;
+  double radar_nearest_distance = 7;  // m, NaN when no target
+  double radar_nearest_speed = 8;     // m/s
+  double radar_nearest_azimuth = 9;   // rad
+  double radar_ttc = 10;              // s, NaN when not closing
+  uint64 camera_seq = 11;  // increments for each processed front-camera frame
+  uint64 lidar_seq = 12;   // increments for each processed LiDAR frame
+  uint64 frame_seq = 13;   // UDP frame_seq from sdv_vehicle.c
+}
+
+message PerceptionFrame {
+  uint64 seq = 1;
+  double sim_time = 2;
+  ProcessedPerception processed = 3;
+  RawFrame front_camera = 4;  // optional (rate-limited)
+  RawFrame chase_camera = 5;  // optional (rate-limited)
+  RawFrame lidar = 6;         // optional (rate-limited)
+  repeated RadarTarget radar = 7;
+}
+
+message Ack {
+  bool ok = 1;
+  string message = 2;
+}
+
+service PerceptionIngest {
+  rpc Ingest(PerceptionFrame) returns (Ack);
+}
+
+// ---------------------------------------------------------------------------
+// HCP -> ECU1 : driving decision / target command
+// ---------------------------------------------------------------------------
+
+message VehicleCommand {
+  uint64 seq = 1;
+  double sim_time = 2;
+  double steering_angle = 3;  // desired wheel angle, rad
+  double target_speed_kmh = 4;
+  bool enabled = 5;
+  uint64 frame_seq = 6;     // echoed from perception frame
+}
+
+service VehicleCommandService {
+  rpc SendCommand(VehicleCommand) returns (Ack);
+}
+
+// ---------------------------------------------------------------------------
+// Monitoring path (raw frames, out of the control loop)
+// ---------------------------------------------------------------------------
+
+message RawBundle {
+  uint64 seq = 1;
+  double sim_time = 2;
+  RawFrame front_camera = 3;
+  RawFrame lidar = 4;
+}
+
+service MonitoringIngest {
+  rpc Publish(RawBundle) returns (Ack);
+}

@@ -1,0 +1,40 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
+.pytest_cache/
+
+# Logs and local captures
+logs/
+*.log
+
+# Secrets / local certificates
+.env
+.env.*
+*.key
+*.pem
+*.token
+
+# Third-party repositories and build outputs
+kuksa-databroker/
+bin/
+gen/
+
+# Webots compiled controllers
+webots/controllers/*/build/
+webots/controllers/*/sdv_vehicle
+webots/controllers/*/autonomous_vehicle
+webots/controllers/*/chase_camera
+webots/controllers/*/*.o
+webots/controllers/*/*.d
+webots/controllers/*/*.so
+webots/controllers/*/*.dylib
+webots/controllers/*/*.exe
+
+# Webots local preferences
+webots/worlds/.*.wbproj
+
+# Local documents
+EL_OUALI_*.pdf

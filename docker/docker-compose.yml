@@ -1,0 +1,17 @@
+version: '3.8'
+
+services:
+  kuksa-databroker:
+    image: ghcr.io/eclipse-kuksa/kuksa-databroker:latest
+    container_name: kuksa-databroker
+    restart: unless-stopped
+    ports:
+      - "55555:55555"   # gRPC API (kuksa.val.v2)
+      - "8090:8090"     # VISS/WebSocket (optionnel mais utile)
+    command: ["--address", "0.0.0.0", "--port", "55555"]
+    networks:
+      - sdv-net
+
+networks:
+  sdv-net:
+    driver: bridge
