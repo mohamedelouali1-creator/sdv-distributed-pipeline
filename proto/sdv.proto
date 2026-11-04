@@ -74,6 +74,22 @@ service VehicleCommandService {
 }
 
 // ---------------------------------------------------------------------------
+// Client apps -> ECU4 : body commands (lights / wipers)
+// ---------------------------------------------------------------------------
+message BodyCommand {
+  uint64 seq = 1;
+  uint32 indicator = 2;  // 0=off, 1=right, 2=left
+  bool hazard = 3;
+  bool dipped = 4;
+  bool antifog = 5;
+  uint32 wiper = 6;      // 0=down, 1=slow, 2=normal, 3=fast
+}
+
+service BodyCommandService {
+  rpc SendCommand(BodyCommand) returns (Ack);
+}
+
+// ---------------------------------------------------------------------------
 // Telemetry path (scalars only, normalized by the gateway)
 // ---------------------------------------------------------------------------
 
@@ -177,4 +193,14 @@ message RawBundle {
 
 service MonitoringIngest {
   rpc Publish(RawBundle) returns (Ack);
+}
+
+// ---------------------------------------------------------------------------
+// Monitoring output : stream raw frames to GUI applications
+// ---------------------------------------------------------------------------
+
+message SubscribeRequest {}
+
+service MonitoringStream {
+  rpc Subscribe(SubscribeRequest) returns (stream RawBundle);
 }

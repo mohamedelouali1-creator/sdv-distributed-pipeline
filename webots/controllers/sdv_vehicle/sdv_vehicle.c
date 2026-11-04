@@ -156,6 +156,35 @@ static void send_body(double sim_time) {
   send_message(SDV_DOMAIN_BODY, SDV_KIND_STATE, sim_time, &b, sizeof(b));
 }
 
+static void apply_body_command(const SdvBodyCommand *cmd) {
+  if (!cmd)
+    return;
+  wbu_driver_set_indicator((WbuDriverIndicatorState)cmd->indicator);
+  wbu_driver_set_hazard_flashers(cmd->hazard != 0);
+  wbu_driver_set_dipped_beams(cmd->dipped != 0);
+  wbu_driver_set_antifog_lights(cmd->antifog != 0);
+  wbu_driver_set_wiper_mode((WbuDriverWiperMode)cmd->wiper);
+}
+
+static int recv_message(SdvCommand *cmd, SdvBodyCommand *body_cmd) {
+  static unsigned char incoming_raw[sizeof(SdvCommand)];
+  int n = ecu_bus_recv(incoming_raw, sizeof(incoming_raw));
+  if (n <= 0)
+    return 0;
+  uint32_t magic;
+  memcpy(&magic, incoming_raw, sizeof(magic));
+  if (magic == SDV_BODY_CMD_MAGIC && n >= (int)sizeof(SdvBodyCommand)) {
+    memcpy(body_cmd, incoming_raw, sizeof(SdvBodyCommand));
+    apply_body_command(body_cmd);
+    return 1;
+  }
+  if (magic == SDV_CMD_MAGIC && n == (int)sizeof(SdvCommand)) {
+    memcpy(cmd, incoming_raw, sizeof(SdvCommand));
+    return 2;
+  }
+  return 0;
+}
+
 static void send_sensor(int sensor, int kind, int width, int height, int channels,
                         int encoding, const void *data, size_t data_len, float fov,
                         double sim_time) {
@@ -256,7 +285,7 @@ static void send_feedback(double sim_time) {
   fb.sim_time = sim_time;
   fb.speed_kmh = isfinite(speed) ? speed : 0.0;
   fb.rpm = isfinite(rpm) ? rpm : NAN;
-  fb.gear = -2;  /* no gear model under cruise control */
+  fb.gear = wbu_driver_get_gear();
   fb.steering_angle = isfinite(steering) ? steering : 0.0;
 
   ecu_bus_send_port(SDV_FEEDBACK_PORT, &fb, sizeof(fb));
@@ -278,13 +307,57 @@ static void send_all_ecus(const unsigned char *camera_image, const float *lidar_
 
 static double clamp(double value, double low, double high) {
   if (!isfinite(value))
-    return 0.0;
+    return low;
   if (value < low)
     return low;
   if (value > high)
     return high;
   return value;
 }
+
+/* TORQUE mode: the edge controller must drive throttle/brake itself. */
+static void select_torque_gear(double speed_kmh) {
+  static const double shift_speeds[] = {25.0, 45.0, 70.0, 100.0, 130.0};
+  int gear_number = wbu_driver_get_gear_number();
+  int gear = 1;
+  for (size_t i = 0; i < sizeof(shift_speeds) / sizeof(shift_speeds[0]); ++i) {
+    if (speed_kmh > shift_speeds[i])
+      ++gear;
+  }
+  if (gear_number > 0 && gear > gear_number)
+    gear = gear_number;
+  wbu_driver_set_gear(gear);
+}
+
+static void apply_torque_throttle(double target_speed_kmh) {
+  static double speed_integral = 0.0;
+
+  double target_speed = clamp(target_speed_kmh, 0.0, 250.0);
+  double speed = wbu_driver_get_current_speed();
+  select_torque_gear(speed);
+  double error = target_speed - speed;
+
+  /* Speed PI converted to throttle range 0..1. */
+  static const double dt = 0.05;
+  static const double kp = 0.05;
+  static const double ki = 0.10;
+  speed_integral = clamp(speed_integral + error * dt, -2.0, 2.0);
+  double throttle = clamp(kp * error + ki * speed_integral, 0.0, 1.0);
+
+  if (throttle > 0.0) {
+    wbu_driver_set_throttle(throttle);
+    wbu_driver_set_brake_intensity(0.0);
+  } else {
+    wbu_driver_set_throttle(0.0);
+    wbu_driver_set_brake_intensity(0.4);
+  }
+}
+
+static void apply_torque_brake(double brake_intensity) {
+  wbu_driver_set_throttle(0.0);
+  wbu_driver_set_brake_intensity(clamp(brake_intensity, 0.0, 1.0));
+}
+
 
 int main(int argc, char **argv) {
   wbu_driver_init();
@@ -316,11 +389,11 @@ int main(int argc, char **argv) {
     sick_width = wb_lidar_get_horizontal_resolution(sick);
     sick_fov = wb_lidar_get_fov(sick);
   }
-  // Keep the same control strategy as autonomous_vehicle.c: cruising speed 50 km/h,
-  // the driver handles throttle/gear internally. Stay stopped (brake) until ECU1 commands.
-  wbu_driver_set_cruising_speed(50.0);
+  // TORQUE mode: driver gear/throttle are explicit, no cruise control.
+  wbu_driver_set_gear(1);
+  wbu_driver_set_throttle(0.0);
   wbu_driver_set_brake_intensity(1.0);
-  printf("[controller] edge I/O only: cruising 50km/h, waiting for ECU1 commands on port %d\n",
+  printf("[controller] edge I/O only: TORQUE mode, waiting for ECU1 commands on port %d\n",
          SDV_COMMAND_PORT);
   // Feux et essuie-glaces comme autonomous_vehicle.c (L6).
   wbu_driver_set_hazard_flashers(true);
@@ -363,17 +436,18 @@ int main(int argc, char **argv) {
 
     /* Vider les commandes disponibles (non bloquant). */
     SdvCommand incoming;
-    int n;
-    while ((n = ecu_bus_recv(&incoming, sizeof(incoming))) > 0) {
-      if (n == (int)sizeof(incoming) && incoming.magic == SDV_CMD_MAGIC) {
-        if (!have_command || incoming.seq >= last_seq) {
-          /* Ignorer les commandes plus anciennes que la frame deja appliquee. */
-          if (incoming.frame_seq == 0 || incoming.frame_seq >= last_applied_frame) {
-            command = incoming;
-            last_seq = incoming.seq;
-            last_rx_ts = now_ts;
-            have_command = 1;
-          }
+    SdvBodyCommand incoming_body;
+    int kind;
+    while ((kind = recv_message(&incoming, &incoming_body)) > 0) {
+      if (kind != 2)
+        continue;
+      if (!have_command || incoming.seq >= last_seq) {
+        /* Ignorer les commandes plus anciennes que la frame deja appliquee. */
+        if (incoming.frame_seq == 0 || incoming.frame_seq >= last_applied_frame) {
+          command = incoming;
+          last_seq = incoming.seq;
+          last_rx_ts = now_ts;
+          have_command = 1;
         }
       }
     }
@@ -406,23 +480,24 @@ int main(int argc, char **argv) {
           }
           /* Vider encore les commandes. */
           SdvCommand inc;
+          SdvBodyCommand inc_body;
           int m;
-          while ((m = ecu_bus_recv(&inc, sizeof(inc))) > 0) {
-            if (m == (int)sizeof(inc) && inc.magic == SDV_CMD_MAGIC) {
-              if (inc.frame_seq == this_frame) {
-                command = inc;
-                last_seq = inc.seq;
-                last_rx_ts = now_ts;
-                have_command = 1;
-                applied = 1;
-                break;
-              }
-              if (inc.frame_seq > last_applied_frame) {
-                command = inc;
-                last_seq = inc.seq;
-                last_rx_ts = now_ts;
-                have_command = 1;
-              }
+          while ((m = recv_message(&inc, &inc_body)) > 0) {
+            if (m != 2)
+              continue;
+            if (inc.frame_seq == this_frame) {
+              command = inc;
+              last_seq = inc.seq;
+              last_rx_ts = now_ts;
+              have_command = 1;
+              applied = 1;
+              break;
+            }
+            if (inc.frame_seq > last_applied_frame) {
+              command = inc;
+              last_seq = inc.seq;
+              last_rx_ts = now_ts;
+              have_command = 1;
             }
           }
           if (applied)
@@ -449,21 +524,16 @@ int main(int argc, char **argv) {
           applied_steering = steer;
 
           if (command.enabled) {
-            double cs = clamp(command.target_speed_kmh, 0.0, 250.0);
-            if (cs != cruising_speed) {
-              wbu_driver_set_cruising_speed(cs);
-              cruising_speed = cs;
-            }
-            wbu_driver_set_brake_intensity(0.0);
+            double ts = clamp(command.target_speed_kmh, 0.0, 250.0);
+            apply_torque_throttle(ts);
+            cruising_speed = ts;
           } else {
-            wbu_driver_set_brake_intensity(0.4);
+            apply_torque_brake(0.4);
           }
         } else {
           /* Fail-safe pour cette periode. */
-          wbu_driver_set_cruising_speed(0.0);
+          apply_torque_brake(1.0);
           cruising_speed = 0.0;
-          wbu_driver_set_throttle(0.0);
-          wbu_driver_set_brake_intensity(1.0);
           static double last_fs_log = -1e9;
           if (now_sim - last_fs_log >= 1.0) {
             last_fs_log = now_sim;
@@ -482,10 +552,8 @@ int main(int argc, char **argv) {
             timeout = 1;
         }
         if (timeout) {
-          wbu_driver_set_cruising_speed(0.0);
+          apply_torque_brake(1.0);
           cruising_speed = 0.0;
-          wbu_driver_set_throttle(0.0);
-          wbu_driver_set_brake_intensity(1.0);
         } else {
           double steer = command.steering_angle;
           if (!isfinite(steer))
@@ -494,12 +562,11 @@ int main(int argc, char **argv) {
           wbu_driver_set_steering_angle(steer);
           applied_steering = steer;
           if (command.enabled) {
-            double cs = clamp(command.target_speed_kmh, 0.0, 250.0);
-            wbu_driver_set_cruising_speed(cs);
-            cruising_speed = cs;
-            wbu_driver_set_brake_intensity(0.0);
+            double ts = clamp(command.target_speed_kmh, 0.0, 250.0);
+            apply_torque_throttle(ts);
+            cruising_speed = ts;
           } else {
-            wbu_driver_set_brake_intensity(0.4);
+            apply_torque_brake(0.4);
           }
         }
       }

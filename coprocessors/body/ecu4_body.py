@@ -6,17 +6,58 @@ Binds 127.0.0.1:6004 and prints lights / wiper signals.
 
 import argparse
 import os
+import socket
 import sys
+import threading
 import time
+from concurrent import futures
+
+import grpc
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "common")))
 
 import sdv_pb2
+import sdv_pb2_grpc
 import sdv_protocol as p
 from telemetry import TelemetryPublisher
+from log import print, enable
 
 INDICATOR_NAMES = {0: "off", 1: "right", 2: "left"}
 WIPER_NAMES = {0: "down", 1: "slow", 2: "normal", 3: "fast"}
+
+
+class BodyCommandService(sdv_pb2_grpc.BodyCommandServiceServicer):
+    def __init__(self, sock, addr):
+        self.sock = sock
+        self.addr = addr
+        self.lock = threading.Lock()
+        self.seq = 0
+
+    def SendCommand(self, request, context):
+        with self.lock:
+            self.seq += 1
+            frame = p.pack_body_command(
+                self.seq,
+                int(request.indicator),
+                bool(request.hazard),
+                bool(request.dipped),
+                bool(request.antifog),
+                int(request.wiper),
+            )
+        try:
+            self.sock.sendto(frame, self.addr)
+        except Exception:
+            pass
+        return sdv_pb2.Ack(ok=True, message="body command accepted")
+
+
+def start_grpc(listen, sock, addr):
+    server = grpc.server(futures.ThreadPoolExecutor(max_workers=4))
+    service = BodyCommandService(sock, addr)
+    sdv_pb2_grpc.add_BodyCommandServiceServicer_to_server(service, server)
+    server.add_insecure_port(listen)
+    server.start()
+    return server, service
 
 
 def format_message(msg):
@@ -47,15 +88,23 @@ def main():
         help="print rate in Hz (0 = print every message)",
     )
     parser.add_argument("--gateway", default="127.0.0.1:50051")
+    parser.add_argument("--grpc-listen", default="127.0.0.1:50054")
+    parser.add_argument("--command-port", type=int, default=p.COMMAND_PORT)
     parser.add_argument("--heartbeat", type=float, default=1.0)
+    parser.add_argument("--logs", action="store_true")
     args = parser.parse_args()
+    enable(args.logs)
     min_interval = 1.0 / args.rate if args.rate > 0 else 0.0
 
     sock = p.open_socket(p.DOMAIN_BODY)
+    command_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    command_addr = (p.HOST, args.command_port)
+    server, body_service = start_grpc(args.grpc_listen, command_sock, command_addr)
     telemetry = TelemetryPublisher(args.gateway, "ECU4")
     telemetry.start()
     print(
         f"ECU4 Body listening on {p.HOST}:{p.DOMAIN_PORTS[p.DOMAIN_BODY]} "
+        f"| gRPC {args.grpc_listen} | commands -> {args.command_port} "
         f"| telemetry -> {args.gateway}",
         flush=True,
     )
@@ -104,6 +153,7 @@ def main():
             print(format_message(msg))
     except KeyboardInterrupt:
         print("\nECU4 stopped")
+        server.stop(0)
         return 0
 
 

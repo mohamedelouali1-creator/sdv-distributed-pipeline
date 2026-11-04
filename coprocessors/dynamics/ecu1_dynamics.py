@@ -31,6 +31,7 @@ import sdv_pb2
 import sdv_pb2_grpc
 import sdv_protocol as p
 from telemetry import TelemetryPublisher
+from log import print, enable
 
 
 class CommandService(sdv_pb2_grpc.VehicleCommandServiceServicer):
@@ -134,7 +135,9 @@ def main():
     parser.add_argument("--command-timeout", type=float, default=0.5)
     parser.add_argument("--disabled-brake", type=float, default=0.4)
     parser.add_argument("--rate", type=float, default=1.0)
+    parser.add_argument("--logs", action="store_true")
     args = parser.parse_args()
+    enable(args.logs)
 
     dynamics_sock = p.open_socket(p.DOMAIN_DYNAMICS)
     dynamics_sock.setblocking(False)

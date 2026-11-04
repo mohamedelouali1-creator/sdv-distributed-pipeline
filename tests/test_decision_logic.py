@@ -1,7 +1,7 @@
 import math, random, sys
 sys.path.insert(0, 'common')
 sys.path.insert(0, 'hcp')
-import decision_maker as dm
+import hcp_orchestre as dm
 
 def ref_set_steering(state, wheel):
     s = state['steering']

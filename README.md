@@ -1,16 +1,21 @@
 # SDV distributed pipeline
 
-Pipeline distribué Software-Defined Vehicle simulé dans Webots.
+Pipeline distribué Software-Defined Vehicle simulé dans Webots, avec
+abstraction gateway et stack KUKSA Databroker (VSS).
 
 ```text
+                    Conduite (contrôle temps réel)
 Webots (sdv_vehicle)
    |  UDP 6000/6001/6002/6003/6004 + feedback 6011
    v
-Coprocesseurs Python
-   ECU3 ADAS --gRPC--> Decision Maker --gRPC--> ECU1
-   ECU1      --UDP 6010--> Webots (sdv_vehicle)
-   ECU1/ECU2/ECU3/ECU4/DM --gRPC--> Gateway (télémétrie, 1 Hz)
-   ECU3 raw frames        --gRPC--> Gateway (monitoring client)
+ECU3 ADAS --gRPC--> HCP orchestrateur --gRPC--> ECU1 --UDP 6010--> Webots
+
+                    Body (confort)
+App --gRPC 50054--> ECU4 --UDP 6010 (magic body)--> Webots
+
+                    Télémétrie / abstraction
+ECU1/ECU2/ECU3/ECU4/DM --gRPC 50051--> Abstraction Gateway --> KUKSA Databroker (:55555)
+ECU3 raw frames        --gRPC 50051--> Gateway (monitoring) --> apps GUI (stream)
 ```
 
 ## Arborescence
@@ -18,6 +23,9 @@ Coprocesseurs Python
 ```text
 sdv-kuksa/
 ├── apps/                       Applications clientes (consommatrices)
+│   ├── read_speed.py           Lecture basique (Vehicle.Speed, Yaw)
+│   ├── read_all_values.py      Lecture curses de tous les signaux VSS
+│   ├── monitoring_system_app.py GUI 4 tabs (Dynamics/Powertrain/Body/ADAS)
 │   ├── pub_get_speed.py        Publie/lit Vehicle.Speed via KUKSA Databroker
 │   └── view_camera.py          Affiche la caméra arrière (UDP 6005)
 ├── common/                     Code partagé entre tous les processus
@@ -29,51 +37,93 @@ sdv-kuksa/
 │   ├── dynamics/ecu1_dynamics.py       ECU1 : commande véhicule -> UDP 6010
 │   ├── powertrain/ecu2_powertrain.py   ECU2 : moteur/transmission (monitoring)
 │   ├── adas_sensors/ecu3_adas.py       ECU3 : caméra, LiDAR, radar -> perception
-│   └── body/ecu4_body.py               ECU4 : feux/essuie-glaces (monitoring)
-├── gateway/abstraction_gateway.py      Télémétrie normalisée + monitoring brut
-├── hcp/decision_maker.py               Décision stratégique (PID ligne + obstacles)
+│   └── body/ecu4_body.py               ECU4 : feux/essuie-glaces + gRPC body
+├── gateway/abstraction_gateway.py      Normalisation VSS + monitoring stream
+├── hcp/hcp_orchestre.py                Orchestrateur HCP + servicer KUKSA val.v2
 ├── proto/sdv.proto                     Contrat protobuf
 ├── tests/
 │   ├── test_protocol.py                Vérifie les structures UDP
-│   └── test_decision_logic.py          Vérifie la logique DM vs contrôleur C
+│   └── test_decision_logic.py          Vérifie la logique HCP vs contrôleur C
 ├── webots/
 │   ├── controllers/sdv_vehicle/        Contrôleur C edge (I/O Webots + lockstep)
+│   |                                   + gestion des commandes body
 │   ├── controllers/autonomous_vehicle/ Référence C instrumentée (comparaison)
 │   └── worlds/city_original_dist.wbt   Monde du pipeline distribué
-├── vss/                         Signaux VSS
-├── docker/                      Configuration Databroker
-├── docs/                        Documentation KUKSA et Webots
-└── scripts/                     Scripts utilitaires
+├── vss/vss.json                        Métadonnées VSS du Databroker
+├── kuksa-databroker/                   Sources et donnée VSS officielles
+├── bin/databroker                      Binaire KUKSA Databroker
+├── docker/                             Configuration Databroker
+├── docs/                               Documentation KUKSA et Webots
+└── scripts/                            Scripts utilitaires
 ```
 
 ## Rôle des fichiers principaux
 
-- `webots/controllers/sdv_vehicle/sdv_vehicle.c` : unique interface avec Webots.
-  Envoie capteurs, reçoit les commandes ECU1 et applique steering/speed/brake
-  dans le même pas de simulation (lockstep).
-- `coprocessors/adas_sensors/ecu3_adas.py` : perception caméra (ligne jaune),
-  LiDAR (obstacle) et radar ; envoie la perception au Decision Maker et publie
-  la télémétrie ADAS. Les frames brutes restent disponibles en monitoring.
-- `hcp/decision_maker.py` : décision (PID de ligne, arrêt/évitement obstacle),
-  commande directe vers ECU1 et télémétrie DM vers la gateway.
+- `webots/controllers/sdv_vehicle/sdv_vehicle.c` : unique interface avec
+  Webots. Envoie capteurs, reçoit les commandes ECU1 (driving) et ECU4 (body)
+  sur UDP 6010 (magic distinct) et applique steering/speed/brake + feux /
+  essuie-glaces dans le même pas de simulation (lockstep).
+- `coprocessors/adas_sensors/ecu3_adas.py` : perception caméra (ligne
+  jaune), LiDAR (obstacle), radar ; envoie au HCP et publie la télémétrie
+  ADAS. Les frames brutes (caméra + LiDAR) sont streamées en monitoring
+  vers le gateway (`MonitoringIngest`, géré par `--raw-rate`).
+- `hcp/hcp_orchestre.py` : orchestrateur HCP. Décision de conduite (PID de
+  ligne, arrêt/évitement obstacle) vers ECU1, exécution des commandes body
+  vers ECU4 (`BodyCommandService`), et serveur KUKSA `val.v2` local
+  (`PublishValue`/`Actuate`/`GetValue`).
 - `coprocessors/dynamics/ecu1_dynamics.py` : validation/clamp final de la
   commande, envoi UDP à Webots et télémétrie dynamique.
-- `gateway/abstraction_gateway.py` : normalise la télémétrie des quatre ECU et
-  du DM, imprime un résumé par source à 1 Hz et compte les frames de monitoring.
-- `coprocessors/powertrain/ecu2_powertrain.py` : télémétrie moteur/transmission
-  à 10 Hz ; `coprocessors/body/ecu4_body.py` : télémétrie body sur changement
-  avec heartbeat à 1 Hz.
+- `coprocessors/body/ecu4_body.py` : getter/setter body, gRPC
+  `BodyCommandService` (port 50054) et télémétrie body sur changement avec
+  heartbeat 1 Hz.
+- `gateway/abstraction_gateway.py` : normalise la télémétrie des quatre
+  ECU/DM en signaux VSS et les publie dans KUKSA Databroker (`DatabrokerPublisher`,
+  10 Hz par défaut). Elargit aussi un stream gRPC `MonitoringStream` qui
+  pousse les RawBundle (caméra + LiDAR) aux apps monitoring.
+- `coprocessors/powertrain/ecu2_powertrain.py` : télémétrie moteur /
+  transmission à 10 Hz.
 - `common/telemetry.py` : publication asynchrone hors du chemin de contrôle ;
   une gateway lente ne fait perdre que l'échantillon le plus ancien.
-- `common/` : structures et stubs partagés ; ne pas modifier les tailles sans
-  mettre à jour `proto/sdv.proto` et le C.
+- `apps/monitoring_system_app.py` : GUI Tkinter avec 4 tabs (Dynamics,
+  Powertrain, Body, ADAS). Les signaux sont lus en batch via KUKSA `val.v2`,
+  l'onglet ADAS affiche en direct la caméra frontale et la vue LiDAR
+  (matplotlib, style identique à l'UI ECU3).
+
+## Signaux VSS exposés par la gateway
+
+- Dynamics : `Vehicle.Speed`, `Vehicle.AngularVelocity.{Roll,Pitch,Yaw}`
+- Powertrain : `Vehicle.Powertrain.CombustionEngine.{Speed,Torque}` (uint32),
+  `Vehicle.Powertrain.Transmission.SelectedGear`,
+  `Vehicle.Chassis.Axle.Row{1,2}.Wheel.{Left,Right}.Speed`,
+  `Vehicle.Chassis.{Accelerator,Brake}.PedalPosition`
+- ADAS : `Vehicle.ADAS.LaneDepartureDetection.IsWarning`
+- Body : `Vehicle.Body.Lights.Beam.Low.IsOn`,
+  `Vehicle.Body.Lights.Fog.Front.IsOn`,
+  `Vehicle.Body.Lights.Hazard.IsSignaling`,
+  `Vehicle.Body.Lights.DirectionIndicator.{Left,Right}.IsSignaling`,
+  `Vehicle.Body.Windshield.Front.Wiping.Mode` (OFF/SLOW/MEDIUM/FAST)
+- Décision : `Vehicle.Chassis.SteeringWheel.Angle`,
+  `Vehicle.ADAS.CruiseControl.SpeedSet`, `Vehicle.ADAS.IsEngaged`
+
+## Ports
+
+| Composant            | Port               |
+|----------------------|--------------------|
+| HCP orchestrateur    | TCP 50052          |
+| ECU1 (driving)       | TCP 50053          |
+| ECU4 (body gRPC)     | TCP 50054          |
+| Abstraction Gateway  | TCP 50051          |
+| KUKSA Databroker     | TCP 55555          |
+| UDP contrôle driving | 6010 (magic drive) |
+| UDP contrôle body    | 6010 (magic body)  |
+| UDP télémétrie Webots| 6000-6005 + 6011   |
 
 ## Mode de conduite actuel
 
 La version actuelle fonctionne en **cruise control** :
 
 ```text
-Decision Maker -> VehicleCommand(target_speed_kmh, steering_angle)
+HCP orchestrateur -> VehicleCommand(target_speed_kmh, steering_angle)
 ECU1 -> UDP 6010 -> Webots driver
 ```
 
@@ -107,29 +157,46 @@ python3 -m grpc_tools.protoc -I proto --python_out=common --grpc_python_out=comm
 
 ## Lancement du pipeline distribué
 
-```bash
-export PYTHONPATH=/home/slaoui/sdv-kuksa/common && \
-python3 /home/slaoui/sdv-kuksa/gateway/abstraction_gateway.py & \
-python3 /home/slaoui/sdv-kuksa/coprocessors/dynamics/ecu1_dynamics.py & \
-python3 /home/slaoui/sdv-kuksa/hcp/decision_maker.py & \
-python3 /home/slaoui/sdv-kuksa/coprocessors/adas_sensors/ecu3_adas.py --no-ui --raw-rate 0 & \
-sleep 2 && \
-SDV_TRACE=/tmp/trace_orig.csv /usr/local/webots/webots --mode=fast --stdout --stderr \
-  /home/slaoui/sdv-kuksa/webots/worlds/city_original_dist.wbt
-```
-
-Coprocesseurs de monitoring optionnels :
+Un terminal par composant, dans cet ordre (les ECUs réessaient
+automatiquement tant que la gateway/databroker n'est pas prête) :
 
 ```bash
-python3 /home/slaoui/sdv-kuksa/coprocessors/powertrain/ecu2_powertrain.py &
-python3 /home/slaoui/sdv-kuksa/coprocessors/body/ecu4_body.py &
+# 1) KUKSA Databroker (avec métadonnées VSS obligatoires)
+cd /home/slaoui/sdv-kuksa
+./bin/databroker --disable-authorization --port 55555 --vss vss/vss.json
+
+# 2) Webots
+cd /home/slaoui/sdv-kuksa
+webots webots/worlds/city_original_dist.wbt
+
+# 3) Abstraction Gateway
+cd /home/slaoui/sdv-kuksa
+python3 gateway/abstraction_gateway.py --listen 127.0.0.1:50051 --broker 127.0.0.1:55555
+
+# 4) Les 4 ECUs (sans logs, sans UI, en une seule commande)
+cd /home/slaoui/sdv-kuksa
+(python3 coprocessors/dynamics/ecu1_dynamics.py --rate 0 > /dev/null 2>&1 & \
+ python3 coprocessors/powertrain/ecu2_powertrain.py --rate 0 > /dev/null 2>&1 & \
+ python3 coprocessors/adas_sensors/ecu3_adas.py --no-ui --rate 0 --raw-rate 5 > /dev/null 2>&1 & \
+ python3 coprocessors/body/ecu4_body.py > /dev/null 2>&1 & \
+ wait)
+
+# 5) HCP orchestrateur
+cd /home/slaoui/sdv-kuksa
+python3 hcp/hcp_orchestre.py --listen 127.0.0.1:50052 \
+    --ecu1 127.0.0.1:50053 --ecu4 127.0.0.1:50054 --gateway 127.0.0.1:50051
 ```
 
-Application cliente caméra :
+Application client monitoring (GUI) :
 
 ```bash
-python3 /home/slaoui/sdv-kuksa/apps/view_camera.py
+cd /home/slaoui/sdv-kuksa
+python3 apps/monitoring_system_app.py
+# options : --broker 127.0.0.1:55555 --gateway 127.0.0.1:50051 --rate 5
 ```
+
+Note : `--raw-rate 5` sur ECU3 est indispensable pour alimenter la
+caméra/LiDAR en direct dans l'onglet ADAS.
 
 ## Tests
 

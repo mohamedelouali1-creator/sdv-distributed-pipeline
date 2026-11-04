@@ -38,6 +38,7 @@ import sdv_pb2
 import sdv_pb2_grpc
 import sdv_protocol as p
 from telemetry import TelemetryPublisher
+from log import print, enable
 
 LINE_REF_BGR = (95, 187, 203)  # same reference as the former C controller
 LINE_COLOR_TOLERANCE = 30
@@ -589,7 +590,11 @@ def main():
     parser.add_argument(
         "--no-ui", action="store_true", help="disable matplotlib UI"
     )
+    parser.add_argument(
+        "--logs", action="store_true", help="enable logs"
+    )
     args = parser.parse_args()
+    enable(args.logs)
     print_interval = 1.0 / args.rate if args.rate > 0 else 0.0
 
     if not args.save and plt.get_backend().lower() in {

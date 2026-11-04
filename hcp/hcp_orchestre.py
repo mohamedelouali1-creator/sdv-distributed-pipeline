@@ -1,19 +1,13 @@
 #!/usr/bin/env python3
-"""Decision Maker (DM) of the SDV.
+"""HCP orchestrator of the SDV.
 
-Control path:
+The HCP is no longer only the Decision Maker. It now hosts both the driving
+decision path and the client application control path:
 
-    ECU3 --gRPC--> Decision Maker --gRPC--> ECU1 --UDP--> Webots
+    ECU3 --gRPC--> HCP --gRPC--> ECU1 --UDP--> Webots (driving decisions)
+    Apps --gRPC--> HCP --gRPC--> ECU4 --UDP--> Webots (vehicle body)
 
-It keeps the same driving policy as the former Webots controller (yellow-line
-PID + basic obstacle/radar safety). It consumes processed perception only and
-sends its decisions and telemetry independently:
-
-  * commands go directly to ECU1 at a fixed 50 Hz;
-  * decision telemetry goes to the abstraction gateway at 20 Hz;
-  * console output is limited to 1 Hz.
 """
-
 import argparse
 import math
 import os
@@ -25,11 +19,14 @@ from concurrent import futures
 import grpc
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "common")))
+sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "gen")))
 
 import sdv_pb2
 import sdv_pb2_grpc
 from telemetry import TelemetryPublisher
+from log import print, enable
 
+from kuksa.val.v2 import val_pb2, val_pb2_grpc
 PERCEPTION_TIMEOUT = 0.5
 COMMAND_PERIOD = 0.02
 TELEMETRY_PERIOD = 0.05
@@ -310,16 +307,163 @@ class DecisionMaker(sdv_pb2_grpc.DecisionIngestServicer):
                 next_tick = time.monotonic()
 
 
+class BodyCommandOrchestrator:
+    """Body control plane: client app -> HCP -> ECU4 -> vehicle body.
+
+    It keeps the latest domain state in the HCP and forwards every accepted
+    body command to the corresponding ECU4 gRPC service.
+    """
+
+    _BOOL_SIGNALS = {
+        "Vehicle.Body.Lights.Dipped.IsOn": "dipped",
+        "Vehicle.Body.Lights.AntiFog.IsOn": "antifog",
+        "Vehicle.Body.Lights.Hazard.IsSignalling": "hazard",
+        "Vehicle.Body.Lights.DirectionIndicator.Left.IsSignalling": "left_indicator",
+        "Vehicle.Body.Lights.DirectionIndicator.Right.IsSignalling": "right_indicator",
+    }
+    _UINT_SIGNALS = {
+        "Vehicle.Body.Windshield.Wiping.Sweep.Type": "wiper",
+    }
+
+    def __init__(self, ecu4_target):
+        self._channel = grpc.insecure_channel(ecu4_target)
+        self._ecu4 = sdv_pb2_grpc.BodyCommandServiceStub(self._channel)
+        self._lock = threading.Lock()
+        self._seq = 0
+        self._last_error_time = 0.0
+        self._state = {
+            "indicator": 0,
+            "hazard": False,
+            "dipped": False,
+            "antifog": False,
+            "wiper": 0,
+        }
+
+    def stop(self):
+        self._channel.close()
+
+    def _log_error(self, message):
+        now = time.monotonic()
+        with self._lock:
+            if now - self._last_error_time < 1.0:
+                return
+            self._last_error_time = now
+        print(f"[HCP-Body] {message}", file=sys.stderr, flush=True)
+
+    def _extract_value(self, value, expected_kind):
+        typed = value.WhichOneof("typed_value")
+        if typed == "bool":
+            if expected_kind == "uint":
+                raise ValueError("bool value for uint signal")
+            return bool(value.bool)
+        if typed in ("uint32", "int32"):
+            if expected_kind == "bool":
+                raise ValueError("integer value for bool signal")
+            return int(value.uint32 if typed == "uint32" else value.int32)
+        raise ValueError(f"unsupported value type {typed}")
+
+    def merge_signal(self, path, value):
+        if path in self._BOOL_SIGNALS:
+            field, kind = self._BOOL_SIGNALS[path], "bool"
+        elif path in self._UINT_SIGNALS:
+            field, kind = self._UINT_SIGNALS[path], "uint"
+        else:
+            raise ValueError(f"unsupported body signal {path}")
+
+        parsed = self._extract_value(value, kind)
+
+        with self._lock:
+            if field == "left_indicator":
+                self._state["indicator"] = 2 if parsed else 0
+            elif field == "right_indicator":
+                self._state["indicator"] = 1 if parsed else 0
+            else:
+                self._state[field] = parsed
+            self._seq += 1
+            command = sdv_pb2.BodyCommand(
+                seq=self._seq,
+                indicator=self._state["indicator"],
+                hazard=self._state["hazard"],
+                dipped=self._state["dipped"],
+                antifog=self._state["antifog"],
+                wiper=self._state["wiper"],
+            )
+        return self._send(command)
+
+    def _send(self, command):
+        try:
+            self._ecu4.SendCommand(command, timeout=0.2)
+        except grpc.RpcError as exc:
+            self._log_error(f"ECU4 body command failed: {exc.code().name}")
+            return None
+        return command
+
+    def send_command(self, command):
+        if command is None:
+            return None
+        return self._send(command)
+
+
+class HcpValService(val_pb2_grpc.VALServicer):
+    """Minimal KUKSA val.v2 server in the HCP for client body commands."""
+
+    def __init__(self, body):
+        self._body = body
+
+    def _signal_path(self, request, context):
+        if not request.signal_id.WhichOneof("signal") == "path":
+            raise ValueError("signal id without path")
+        path = request.signal_id.path
+        if not path:
+            raise ValueError("empty signal path")
+        return path
+
+    def _apply_value(self, path, value):
+        if isinstance(value, bool):
+            val = val_pb2.Value(bool=value)
+        elif isinstance(value, int):
+            val = val_pb2.Value(uint32=int(value))
+        else:
+            raise ValueError("expected bool or integer value for body signal")
+        self._body.merge_signal(path, val)
+
+    def PublishValue(self, request, context):
+        path = self._signal_path(request, context)
+        value = request.data_point.value
+        self._apply_value(path, value)
+        return val_pb2.PublishValueResponse()
+
+    def Actuate(self, request, context):
+        path = self._signal_path(request, context)
+        value = request.value
+        self._apply_value(path, value)
+        return val_pb2.ActuateResponse()
+
+    def GetValue(self, request, context):
+        path = self._signal_path(request, context)
+        return val_pb2.GetValueResponse(
+            data_point=val_pb2.Datapoint(value=val_pb2.Value(bool=False))
+        )
+
+    def GetServerInfo(self, request, context):
+        return val_pb2.GetServerInfoResponse(
+            name="SDV-HCP",
+            version="0.1",
+        )
+
 def serve(args):
     server = grpc.server(futures.ThreadPoolExecutor(max_workers=4))
     decision_maker = DecisionMaker(args.ecu1, args.gateway, args.target_speed)
+    body = BodyCommandOrchestrator(args.ecu4)
+    val_service = HcpValService(body)
     sdv_pb2_grpc.add_DecisionIngestServicer_to_server(decision_maker, server)
+    val_pb2_grpc.add_VALServicer_to_server(val_service, server)
     server.add_insecure_port(args.listen)
     server.start()
     print(
-        f"[DM] listening on {args.listen} | ECU1={args.ecu1} "
+        f"[HCP] listening on {args.listen} | ECU1={args.ecu1} | ECU4={args.ecu4} "
         f"| telemetry={args.gateway} | target={args.target_speed:.0f}km/h "
-        f"| commands {1.0 / COMMAND_PERIOD:.0f}Hz",
+        f"| driving {1.0 / COMMAND_PERIOD:.0f}Hz",
         flush=True,
     )
     try:
@@ -328,6 +472,7 @@ def serve(args):
     except KeyboardInterrupt:
         pass
     decision_maker.stop()
+    body.stop()
     server.stop(0)
     return 0
 
@@ -336,9 +481,12 @@ def main():
     parser = argparse.ArgumentParser(description="SDV Decision Maker")
     parser.add_argument("--listen", default="127.0.0.1:50052")
     parser.add_argument("--ecu1", default="127.0.0.1:50053")
+    parser.add_argument("--ecu4", default="127.0.0.1:50054")
     parser.add_argument("--gateway", default="127.0.0.1:50051")
     parser.add_argument("--target-speed", type=float, default=60.0)
+    parser.add_argument("--logs", action="store_true")
     args = parser.parse_args()
+    enable(args.logs)
     return serve(args)
 
 

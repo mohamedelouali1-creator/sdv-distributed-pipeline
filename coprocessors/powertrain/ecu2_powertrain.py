@@ -15,6 +15,7 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..",
 import sdv_pb2
 import sdv_protocol as p
 from telemetry import TelemetryPublisher
+from log import print, enable
 
 
 def format_message(msg):
@@ -45,7 +46,9 @@ def main():
     )
     parser.add_argument("--gateway", default="127.0.0.1:50051")
     parser.add_argument("--telemetry-rate", type=float, default=10.0)
+    parser.add_argument("--logs", action="store_true")
     args = parser.parse_args()
+    enable(args.logs)
     min_interval = 1.0 / args.rate if args.rate > 0 else 0.0
     telemetry_period = (
         1.0 / args.telemetry_rate if args.telemetry_rate > 0 else 0.0

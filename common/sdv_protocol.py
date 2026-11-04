@@ -71,11 +71,15 @@ RADAR_TARGET_SIZE = struct.calcsize(RADAR_TARGET_FMT)
 CALIB_FMT = "<3d9ddII3d9ddI3d9dd"
 CALIB_SIZE = struct.calcsize(CALIB_FMT)
 
-# Control plane (UDP between ECU1 and the Webots controller).
+# Control plane (UDP between ECU1 / ECU4 and the Webots controller).
 COMMAND_FMT = "<IIdddiI"  # magic, seq, steering_angle, target_speed_kmh, brake, enabled, frame_seq
 COMMAND_SIZE = struct.calcsize(COMMAND_FMT)
 FEEDBACK_FMT = "<IIdddid"  # magic, seq, sim_time, speed, rpm, gear, steering
 FEEDBACK_SIZE = struct.calcsize(FEEDBACK_FMT)
+BODY_COMMAND_FMT = "<II4Bi"  # magic, seq, indicator, hazard, dipped, antifog, wiper
+BODY_COMMAND_SIZE = struct.calcsize(BODY_COMMAND_FMT)
+BODY_COMMAND_MAGIC = 0x53445642  # "SDVB"
+
 
 
 def open_socket(domain):
@@ -109,6 +113,20 @@ def pack_command(seq, steering_angle, target_speed_kmh, enabled, frame_seq=0):
         1 if enabled else 0,
         int(frame_seq) & 0xFFFFFFFF,
     )
+
+
+def pack_body_command(seq, indicator, hazard, dipped, antifog, wiper):
+    return struct.pack(
+        BODY_COMMAND_FMT,
+        BODY_COMMAND_MAGIC,
+        seq & 0xFFFFFFFF,
+        int(indicator) & 0xFF,
+        1 if hazard else 0,
+        1 if dipped else 0,
+        1 if antifog else 0,
+        int(wiper),
+    )
+
 
 
 def decode_feedback(data):
