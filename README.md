@@ -16,6 +16,11 @@ App --gRPC 50054--> ECU4 --UDP 6010 (magic body)--> Webots
                     Télémétrie / abstraction
 ECU1/ECU2/ECU3/ECU4/DM --gRPC 50051--> Abstraction Gateway --> KUKSA Databroker (:55555)
 ECU3 raw frames        --gRPC 50051--> Gateway (monitoring) --> apps GUI (stream)
+
+                    Monitoring web
+KUKSA Databroker (val.v2) --gRPC--┐
+                                  ├--> apps/sdv_dashboard_bridge.py --WS 8765--> navigateur
+Gateway MonitoringStream --gRPC---┘     (scalaires + caméra + LiDAR)
 ```
 
 ## Arborescence
@@ -26,6 +31,8 @@ sdv-kuksa/
 │   ├── read_speed.py           Lecture basique (Vehicle.Speed, Yaw)
 │   ├── read_all_values.py      Lecture curses de tous les signaux VSS
 │   ├── monitoring_system_app.py GUI 4 tabs (Dynamics/Powertrain/Body/ADAS)
+│   ├── sdv_dashboard_bridge.py  Bridge WebSocket :8765 (KUKSA val.v2 + MonitoringStream)
+│   ├── sdv_monitoring_dashboard.html Dashboard web temps réel (canvas)
 │   ├── pub_get_speed.py        Publie/lit Vehicle.Speed via KUKSA Databroker
 │   └── view_camera.py          Affiche la caméra arrière (UDP 6005)
 ├── common/                     Code partagé entre tous les processus
@@ -88,6 +95,16 @@ sdv-kuksa/
   Powertrain, Body, ADAS). Les signaux sont lus en batch via KUKSA `val.v2`,
   l'onglet ADAS affiche en direct la caméra frontale et la vue LiDAR
   (matplotlib, style identique à l'UI ECU3).
+- `apps/sdv_dashboard_bridge.py` : bridge WebSocket (RFC 6455) pour le
+  dashboard web. Il lit les signaux VSS du KUKSA Databroker (`val.v2`,
+  `GetValues` en batch avec fallback signal par signal) et relaie la caméra
+  frontale (JPEG base64) et le LiDAR (`float32` avec NaN préservés) du
+  `MonitoringStream` du gateway. Chaque signal est publié sous son chemin VSS
+  et sous l'alias attendu par le dashboard (`speed`, `rpm`, `gear`, `dFL`, …).
+- `apps/sdv_monitoring_dashboard.html` : dashboard web autonome (HTML/CSS/JS,
+  canvas) : vue véhicule, jauges, pédales, caméra frontale et vue LiDAR. Se
+  connecte au bridge sur `ws://127.0.0.1:8765` et bascule sur une simulation
+  locale si le bridge n'est pas joignable.
 
 ## Signaux VSS exposés par la gateway
 
@@ -114,6 +131,8 @@ sdv-kuksa/
 | ECU4 (body gRPC)     | TCP 50054          |
 | Abstraction Gateway  | TCP 50051          |
 | KUKSA Databroker     | TCP 55555          |
+| Bridge WebSocket     | TCP 8765           |
+| Dashboard HTTP       | TCP 8000 (optionnel)|
 | UDP contrôle driving | 6010 (magic drive) |
 | UDP contrôle body    | 6010 (magic body)  |
 | UDP télémétrie Webots| 6000-6005 + 6011   |
@@ -195,8 +214,26 @@ python3 apps/monitoring_system_app.py
 # options : --broker 127.0.0.1:55555 --gateway 127.0.0.1:50051 --rate 5
 ```
 
+Dashboard web (bridge + page HTML) :
+
+```bash
+cd /home/slaoui/sdv-kuksa
+# terminal 1 : bridge (KUKSA val.v2 + MonitoringStream du gateway)
+python3 apps/sdv_dashboard_bridge.py --broker 127.0.0.1:55555 --gateway 127.0.0.1:50051
+
+# terminal 2 : servir la page, puis l'ouvrir dans le navigateur
+python3 -m http.server 8000 --directory apps
+xdg-open http://127.0.0.1:8000/sdv_monitoring_dashboard.html
+```
+
+Options du bridge : `--listen 127.0.0.1:8765`, `--jpeg-quality 70`.
+La caméra est encodée en JPEG via Pillow (fallback OpenCV) : installer
+`python3-pil` ou `opencv-python` si nécessaire. Les valeurs scalaires
+proviennent du Databroker, la caméra et le LiDAR du `MonitoringStream` du
+gateway (même source que `monitoring_system_app.py`).
+
 Note : `--raw-rate 5` sur ECU3 est indispensable pour alimenter la
-caméra/LiDAR en direct dans l'onglet ADAS.
+caméra/LiDAR en direct dans l'onglet ADAS et le dashboard web.
 
 ## Tests
 
