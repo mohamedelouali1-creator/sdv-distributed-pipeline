@@ -33,8 +33,7 @@ sdv-kuksa/
 │   ├── monitoring_system_app.py GUI 4 tabs (Dynamics/Powertrain/Body/ADAS)
 │   ├── sdv_dashboard_bridge.py  Bridge WebSocket :8765 (KUKSA val.v2 + MonitoringStream)
 │   ├── sdv_monitoring_dashboard.html Dashboard web temps réel (canvas)
-│   ├── pub_get_speed.py        Publie/lit Vehicle.Speed via KUKSA Databroker
-│   └── view_camera.py          Affiche la caméra arrière (UDP 6005)
+│   └── pub_get_speed.py        Publie/lit Vehicle.Speed via KUKSA Databroker
 ├── common/                     Code partagé entre tous les processus
 │   ├── sdv_protocol.py         Structures UDP, tailles et pack/unpack
 │   ├── telemetry.py            Éditeur gRPC asynchrone de télémétrie
@@ -176,64 +175,270 @@ python3 -m grpc_tools.protoc -I proto --python_out=common --grpc_python_out=comm
 
 ## Lancement du pipeline distribué
 
-Un terminal par composant, dans cet ordre (les ECUs réessaient
-automatiquement tant que la gateway/databroker n'est pas prête) :
+Ordre recommandé : Databroker → Webots + Gateway + ECUs → HCP. Les ECUs
+réessaient automatiquement tant que la gateway/databroker n'est pas prête.
+
+### 1) KUKSA Databroker
 
 ```bash
-# 1) KUKSA Databroker (avec métadonnées VSS obligatoires)
 cd /home/slaoui/sdv-kuksa
-./bin/databroker --disable-authorization --port 55555 --vss vss/vss.json
+./bin/databroker \
+  --address 127.0.0.1 \
+  --port 55555 \
+  --vss vss/vss.json \
+  --disable-authorization \
+  --insecure
+```
 
-# 2) Webots
+### 2) Webots
+
+```bash
 cd /home/slaoui/sdv-kuksa
 webots webots/worlds/city_original_dist.wbt
-
-# 3) Abstraction Gateway
-cd /home/slaoui/sdv-kuksa
-python3 gateway/abstraction_gateway.py --listen 127.0.0.1:50051 --broker 127.0.0.1:55555
-
-# 4) Les 4 ECUs (sans logs, sans UI, en une seule commande)
-cd /home/slaoui/sdv-kuksa
-(python3 coprocessors/dynamics/ecu1_dynamics.py --rate 0 > /dev/null 2>&1 & \
- python3 coprocessors/powertrain/ecu2_powertrain.py --rate 0 > /dev/null 2>&1 & \
- python3 coprocessors/adas_sensors/ecu3_adas.py --no-ui --rate 0 --raw-rate 5 > /dev/null 2>&1 & \
- python3 coprocessors/body/ecu4_body.py > /dev/null 2>&1 & \
- wait)
-
-# 5) HCP orchestrateur
-cd /home/slaoui/sdv-kuksa
-python3 hcp/hcp_orchestre.py --listen 127.0.0.1:50052 \
-    --ecu1 127.0.0.1:50053 --ecu4 127.0.0.1:50054 --gateway 127.0.0.1:50051
 ```
 
-Application client monitoring (GUI) :
+### 3) Abstraction Gateway
 
 ```bash
 cd /home/slaoui/sdv-kuksa
-python3 apps/monitoring_system_app.py
-# options : --broker 127.0.0.1:55555 --gateway 127.0.0.1:50051 --rate 5
+python3 gateway/abstraction_gateway.py \
+  --listen 127.0.0.1:50051 \
+  --broker 127.0.0.1:55555 \
+  --publish-rate 10.0 \
+  --print-rate 1.0 \
+  --logs
 ```
 
-Dashboard web (bridge + page HTML) :
+### 4) ECUs (un terminal par ECU)
+
+```bash
+cd /home/slaoui/sdv-kuksa
+
+# ECU1 - Dynamics / commande véhicule
+python3 coprocessors/dynamics/ecu1_dynamics.py \
+  --grpc-listen 127.0.0.1:50053 \
+  --gateway 127.0.0.1:50051 \
+  --telemetry-rate 20.0 \
+  --command-timeout 0.5 \
+  --disabled-brake 0.4 \
+  --rate 1.0 \
+  --logs
+
+# ECU2 - Powertrain
+python3 coprocessors/powertrain/ecu2_powertrain.py \
+  --gateway 127.0.0.1:50051 \
+  --telemetry-rate 10.0 \
+  --rate 1.0 \
+  --logs
+
+# ECU3 - ADAS (raw-rate alimente la caméra et le LiDAR)
+python3 coprocessors/adas_sensors/ecu3_adas.py \
+  --dm 127.0.0.1:50052 \
+  --gateway 127.0.0.1:50051 \
+  --raw-rate 5 \
+  --no-ui \
+  --rate 1.0 \
+  --logs
+
+# ECU4 - Body
+python3 coprocessors/body/ecu4_body.py \
+  --gateway 127.0.0.1:50051 \
+  --grpc-listen 127.0.0.1:50054 \
+  --command-port 6010 \
+  --heartbeat 1.0 \
+  --rate 1.0 \
+  --logs
+```
+
+### 5) HCP orchestrateur
+
+```bash
+cd /home/slaoui/sdv-kuksa
+python3 hcp/hcp_orchestre.py \
+  --listen 127.0.0.1:50052 \
+  --ecu1 127.0.0.1:50053 \
+  --ecu4 127.0.0.1:50054 \
+  --gateway 127.0.0.1:50051 \
+  --target-speed 60.0 \
+  --logs
+```
+
+### Version « une seule commande » (Webots + Gateway + ECUs + HCP)
+
+```bash
+cd /home/slaoui/sdv-kuksa && \
+webots webots/worlds/city_original_dist.wbt >/tmp/sdv_webots.log 2>&1 & \
+python3 gateway/abstraction_gateway.py --listen 127.0.0.1:50051 --broker 127.0.0.1:55555 --publish-rate 10.0 --print-rate 1.0 >/tmp/sdv_gateway.log 2>&1 & \
+sleep 2; \
+python3 coprocessors/dynamics/ecu1_dynamics.py --grpc-listen 127.0.0.1:50053 --gateway 127.0.0.1:50051 --telemetry-rate 20.0 --command-timeout 0.5 --disabled-brake 0.4 --rate 0 >/tmp/sdv_ecu1.log 2>&1 & \
+python3 coprocessors/powertrain/ecu2_powertrain.py --gateway 127.0.0.1:50051 --telemetry-rate 10.0 --rate 0 >/tmp/sdv_ecu2.log 2>&1 & \
+python3 coprocessors/adas_sensors/ecu3_adas.py --dm 127.0.0.1:50052 --gateway 127.0.0.1:50051 --raw-rate 5 --no-ui --rate 0 >/tmp/sdv_ecu3.log 2>&1 & \
+python3 coprocessors/body/ecu4_body.py --gateway 127.0.0.1:50051 --grpc-listen 127.0.0.1:50054 --command-port 6010 --heartbeat 1.0 --rate 0 >/tmp/sdv_ecu4.log 2>&1 & \
+sleep 3; \
+python3 hcp/hcp_orchestre.py --listen 127.0.0.1:50052 --ecu1 127.0.0.1:50053 --ecu4 127.0.0.1:50054 --gateway 127.0.0.1:50051 --target-speed 60.0 >/tmp/sdv_hcp.log 2>&1 & \
+wait
+```
+
+## Applications clientes
+
+### GUI Tkinter (monitoring_system_app.py)
+
+```bash
+cd /home/slaoui/sdv-kuksa
+python3 apps/monitoring_system_app.py \
+  --broker 127.0.0.1:55555 \
+  --gateway 127.0.0.1:50051 \
+  --rate 5.0
+```
+
+### Dashboard web (bridge + page HTML)
 
 ```bash
 cd /home/slaoui/sdv-kuksa
 # terminal 1 : bridge (KUKSA val.v2 + MonitoringStream du gateway)
-python3 apps/sdv_dashboard_bridge.py --broker 127.0.0.1:55555 --gateway 127.0.0.1:50051
+python3 apps/sdv_dashboard_bridge.py \
+  --listen 127.0.0.1:8765 \
+  --broker 127.0.0.1:55555 \
+  --gateway 127.0.0.1:50051 \
+  --interval 0.1 \
+  --jpeg-quality 70
 
 # terminal 2 : servir la page, puis l'ouvrir dans le navigateur
 python3 -m http.server 8000 --directory apps
 xdg-open http://127.0.0.1:8000/sdv_monitoring_dashboard.html
 ```
 
-Options du bridge : `--listen 127.0.0.1:8765`, `--jpeg-quality 70`.
 La caméra est encodée en JPEG via Pillow (fallback OpenCV) : installer
 `python3-pil` ou `opencv-python` si nécessaire. Les valeurs scalaires
 proviennent du Databroker, la caméra et le LiDAR du `MonitoringStream` du
 gateway (même source que `monitoring_system_app.py`).
 
+### Outils de lecture / publication
+
+```bash
+cd /home/slaoui/sdv-kuksa
+python3 apps/read_speed.py   # pas de flags (broker 127.0.0.1:55555 codé en dur)
+python3 apps/pub_get_speed.py  # pas de flags ; publie Vehicle.Speed = 65.5
+python3 apps/read_all_values.py \
+  --broker 127.0.0.1:55555 \
+  --rate 1.0
+```
+
 Note : `--raw-rate 5` sur ECU3 est indispensable pour alimenter la
 caméra/LiDAR en direct dans l'onglet ADAS et le dashboard web.
+
+## Référence des flags
+
+Tous les scripts acceptent `-h/--help`. La colonne « Défaut » indique la
+valeur utilisée quand le flag est omis.
+
+### Databroker (`bin/databroker`)
+
+| Flag | Défaut | Rôle |
+|------|--------|------|
+| `--address IP` | `127.0.0.1` | Adresse d'écoute |
+| `--port PORT` | `55555` | Port gRPC |
+| `--vss FILE` | – | Fichier(s) de métadonnées VSS (séparés par des virgules) |
+| `--disable-authorization` | off | Désactive l'autorisation |
+| `--insecure` | off | Autorise explicitement les connexions non-TLS |
+| `--enable-viss` | off | Active le service VISSv2 (WebSocket) |
+| `--viss-port PORT` | `8090` | Port VISSv2 |
+| `--worker-threads N` | nb cœurs | Threads du runtime Tokio |
+
+### Gateway (`gateway/abstraction_gateway.py`)
+
+| Flag | Défaut | Rôle |
+|------|--------|------|
+| `--listen` | `127.0.0.1:50051` | Adresse gRPC d'écoute |
+| `--broker` | `127.0.0.1:55555` | Adresse du KUKSA Databroker |
+| `--publish-rate` | `10.0` | Fréquence de publication VSS (Hz) |
+| `--print-rate` | `1.0` | Fréquence des logs console (Hz) |
+| `--logs` | off | Active les logs détaillés |
+
+### HCP orchestrateur (`hcp/hcp_orchestre.py`)
+
+| Flag | Défaut | Rôle |
+|------|--------|------|
+| `--listen` | `127.0.0.1:50052` | Adresse gRPC d'écoute |
+| `--ecu1` | `127.0.0.1:50053` | Adresse de l'ECU1 |
+| `--ecu4` | `127.0.0.1:50054` | Adresse de l'ECU4 |
+| `--gateway` | `127.0.0.1:50051` | Adresse de la gateway |
+| `--target-speed` | `60.0` | Consigne de vitesse (km/h) |
+| `--logs` | off | Active les logs détaillés |
+
+### ECU1 (`coprocessors/dynamics/ecu1_dynamics.py`)
+
+| Flag | Défaut | Rôle |
+|------|--------|------|
+| `--grpc-listen` | `127.0.0.1:50053` | Adresse gRPC d'écoute |
+| `--gateway` | `127.0.0.1:50051` | Adresse de la gateway |
+| `--telemetry-rate` | `20.0` | Fréquence de télémétrie (Hz) |
+| `--command-timeout` | `0.5` | Timeout de commande (s) |
+| `--disabled-brake` | `0.4` | Frein appliqué si commande absente |
+| `--rate` | `1.0` | Fréquence des logs (0 = chaque message) |
+| `--logs` | off | Active les logs détaillés |
+
+### ECU2 (`coprocessors/powertrain/ecu2_powertrain.py`)
+
+| Flag | Défaut | Rôle |
+|------|--------|------|
+| `--rate` | `1.0` | Fréquence des logs (0 = chaque message) |
+| `--gateway` | `127.0.0.1:50051` | Adresse de la gateway |
+| `--telemetry-rate` | `10.0` | Fréquence de télémétrie (Hz) |
+| `--logs` | off | Active les logs détaillés |
+
+### ECU3 (`coprocessors/adas_sensors/ecu3_adas.py`)
+
+| Flag | Défaut | Rôle |
+|------|--------|------|
+| `--rate` | `1.0` | Fréquence des logs (0 = chaque frame) |
+| `--save PATH` | – | Mode headless : capture puis sauvegarde la figure |
+| `--seconds` | `5.0` | Durée de la capture `--save` (s) |
+| `--dm` | `127.0.0.1:50052` | Adresse du Decision Maker |
+| `--gateway` | `127.0.0.1:50051` | Adresse de la gateway |
+| `--no-grpc` | off | Désactive contrôle et télémétrie |
+| `--raw-rate` | `0.0` | Fréquence des frames brutes caméra/LiDAR (0 = désactivé) |
+| `--no-ui` | off | Désactive l'UI matplotlib |
+| `--logs` | off | Active les logs détaillés |
+
+### ECU4 (`coprocessors/body/ecu4_body.py`)
+
+| Flag | Défaut | Rôle |
+|------|--------|------|
+| `--rate` | `1.0` | Fréquence des logs (0 = chaque message) |
+| `--gateway` | `127.0.0.1:50051` | Adresse de la gateway |
+| `--grpc-listen` | `127.0.0.1:50054` | Adresse gRPC d'écoute |
+| `--command-port` | `6010` | Port UDP des commandes body |
+| `--heartbeat` | `1.0` | Période du heartbeat télémétrie (s) |
+| `--logs` | off | Active les logs détaillés |
+
+### GUI monitoring (`apps/monitoring_system_app.py`)
+
+| Flag | Défaut | Rôle |
+|------|--------|------|
+| `--broker` | `127.0.0.1:55555` | Adresse du KUKSA Databroker |
+| `--gateway` | `127.0.0.1:50051` | Adresse de la gateway (caméra/LiDAR) |
+| `--rate` | `5.0` | Fréquence de poll des signaux (Hz) |
+
+### Bridge dashboard (`apps/sdv_dashboard_bridge.py`)
+
+| Flag | Défaut | Rôle |
+|------|--------|------|
+| `--listen` | `127.0.0.1:8765` | Adresse WebSocket d'écoute |
+| `--broker` | `127.0.0.1:55555` | Adresse du KUKSA Databroker |
+| `--gateway` | `127.0.0.1:50051` | Adresse de la gateway (caméra/LiDAR) |
+| `--interval` | `0.1` | Période de poll des signaux (s) |
+| `--jpeg-quality` | `70` | Qualité JPEG de la caméra (1-100) |
+
+### Outils (`apps/read_all_values.py`)
+
+| Flag | Défaut | Rôle |
+|------|--------|------|
+| `--broker` | `127.0.0.1:55555` | Adresse du KUKSA Databroker |
+| `--rate` | `1.0` | Fréquence de rafraîchissement (Hz) |
+
+`apps/read_speed.py` et `apps/pub_get_speed.py` n'ont pas de flags : ils
+utilisent `127.0.0.1:55555` en dur.
 
 ## Tests
 
