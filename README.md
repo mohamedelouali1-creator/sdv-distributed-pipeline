@@ -66,9 +66,12 @@ sdv-kuksa/
 ## Rôle des fichiers principaux
 
 - `webots/controllers/sdv_vehicle/sdv_vehicle.c` : unique interface avec
-  Webots. Envoie capteurs, reçoit les commandes ECU1 (driving) et ECU4 (body)
-  sur UDP 6010 (magic distinct) et applique steering/speed/brake + feux /
-  essuie-glaces dans le même pas de simulation (lockstep).
+  Webots. Compresse la caméra en JPEG avant l'UDP (qualité via
+  `SDV_CAMERA_JPEG_QUALITY`), envoie capteurs, reçoit les commandes ECU1
+  (driving) et ECU4 (body) sur UDP 6010 (magic distinct) et applique
+  steering/speed/brake + feux / essuie-glaces dans le même pas de simulation
+  (lockstep). `ecu_bus.c` fournit le bus UDP fragmenté et l'encodeur JPEG
+  (`libjpeg`, 4:4:4).
 - `coprocessors/adas_sensors/ecu3_adas.py` : perception caméra (ligne
   jaune), LiDAR (obstacle), radar ; envoie au HCP et publie la télémétrie
   ADAS. Les frames brutes (caméra + LiDAR) sont streamées en monitoring
@@ -161,10 +164,15 @@ moteur réelles côté télémétrie.
 
 ## Prérequis
 
+`libjpeg-dev` est requis par l'encodeur caméra du contrôleur :
+
 ```bash
+sudo apt install libjpeg-dev
 cd /home/slaoui/sdv-kuksa/webots/controllers/sdv_vehicle
-WEBOTS_HOME=/usr/local/webots make
+WEBOTS_HOME=/usr/local/webots make -B
 ```
+
+Relancer Webots après toute recompilation du contrôleur.
 
 Régénération des stubs protobuf si `proto/sdv.proto` change :
 
@@ -175,8 +183,14 @@ python3 -m grpc_tools.protoc -I proto --python_out=common --grpc_python_out=comm
 
 ## Lancement du pipeline distribué
 
-Ordre recommandé : Databroker → Webots + Gateway + ECUs → HCP. Les ECUs
-réessaient automatiquement tant que la gateway/databroker n'est pas prête.
+Ordre recommandé : **Databroker → Webots + Gateway → ECUs → HCP → bridge
+dashboard**. Les ECUs réessaient automatiquement tant que la
+gateway/databroker n'est pas prête.
+
+Après une modification du contrôleur C, du monde, du proto ou du décodage
+JPEG, relancer au minimum **Webots** (binaire + monde), **ECU3**, la
+**gateway** et le **bridge** ; le Databroker, ECU1/2/4 et le HCP peuvent
+rester en place.
 
 ### 1) KUKSA Databroker
 
@@ -194,8 +208,11 @@ cd /home/slaoui/sdv-kuksa
 
 ```bash
 cd /home/slaoui/sdv-kuksa
-webots webots/worlds/city_original_dist.wbt
+SDV_CAMERA_JPEG_QUALITY=85 webots webots/worlds/city_original_dist.wbt
 ```
+
+Le contrôleur compresse la caméra en JPEG avant l'UDP (qualité 1–100 via
+`SDV_CAMERA_JPEG_QUALITY`, défaut 85).
 
 ### 3) Abstraction Gateway
 
@@ -235,7 +252,7 @@ python3 coprocessors/powertrain/ecu2_powertrain.py \
 python3 coprocessors/adas_sensors/ecu3_adas.py \
   --dm 127.0.0.1:50052 \
   --gateway 127.0.0.1:50051 \
-  --raw-rate 5 \
+  --raw-rate 10 \
   --no-ui \
   --rate 1.0 \
   --logs
@@ -263,20 +280,38 @@ python3 hcp/hcp_orchestre.py \
   --logs
 ```
 
-### Version « une seule commande » (Webots + Gateway + ECUs + HCP)
+### Démarrage complet en une commande (Databroker + Webots + Gateway + ECUs + HCP + dashboard)
+
+À lancer après avoir arrêté une éventuelle instance existante (voir la
+section « Arrêt » plus bas), depuis une session graphique (`DISPLAY` défini
+pour Webots).
 
 ```bash
 cd /home/slaoui/sdv-kuksa && \
-webots webots/worlds/city_original_dist.wbt >/tmp/sdv_webots.log 2>&1 & \
-python3 gateway/abstraction_gateway.py --listen 127.0.0.1:50051 --broker 127.0.0.1:55555 --publish-rate 10.0 --print-rate 1.0 >/tmp/sdv_gateway.log 2>&1 & \
-sleep 2; \
-python3 coprocessors/dynamics/ecu1_dynamics.py --grpc-listen 127.0.0.1:50053 --gateway 127.0.0.1:50051 --telemetry-rate 20.0 --command-timeout 0.5 --disabled-brake 0.4 --rate 0 >/tmp/sdv_ecu1.log 2>&1 & \
-python3 coprocessors/powertrain/ecu2_powertrain.py --gateway 127.0.0.1:50051 --telemetry-rate 10.0 --rate 0 >/tmp/sdv_ecu2.log 2>&1 & \
-python3 coprocessors/adas_sensors/ecu3_adas.py --dm 127.0.0.1:50052 --gateway 127.0.0.1:50051 --raw-rate 5 --no-ui --rate 0 >/tmp/sdv_ecu3.log 2>&1 & \
-python3 coprocessors/body/ecu4_body.py --gateway 127.0.0.1:50051 --grpc-listen 127.0.0.1:50054 --command-port 6010 --heartbeat 1.0 --rate 0 >/tmp/sdv_ecu4.log 2>&1 & \
-sleep 3; \
-python3 hcp/hcp_orchestre.py --listen 127.0.0.1:50052 --ecu1 127.0.0.1:50053 --ecu4 127.0.0.1:50054 --gateway 127.0.0.1:50051 --target-speed 60.0 >/tmp/sdv_hcp.log 2>&1 & \
-wait
+setsid -f ./bin/databroker --address 127.0.0.1 --port 55555 --vss vss/vss.json --disable-authorization --insecure >/tmp/sdv_databroker.log 2>&1 < /dev/null && \
+sleep 2 && \
+setsid -f python3 gateway/abstraction_gateway.py --listen 127.0.0.1:50051 --broker 127.0.0.1:55555 --publish-rate 10.0 --print-rate 1.0 --logs >/tmp/sdv_gateway.log 2>&1 < /dev/null && \
+setsid -f env SDV_CAMERA_JPEG_QUALITY=85 webots webots/worlds/city_original_dist.wbt >/tmp/sdv_webots.log 2>&1 < /dev/null && \
+sleep 2 && \
+setsid -f python3 coprocessors/dynamics/ecu1_dynamics.py --grpc-listen 127.0.0.1:50053 --gateway 127.0.0.1:50051 --telemetry-rate 20.0 --command-timeout 0.5 --disabled-brake 0.4 --rate 0 --logs >/tmp/sdv_ecu1.log 2>&1 < /dev/null && \
+setsid -f python3 coprocessors/powertrain/ecu2_powertrain.py --gateway 127.0.0.1:50051 --telemetry-rate 10.0 --rate 0 --logs >/tmp/sdv_ecu2.log 2>&1 < /dev/null && \
+setsid -f python3 coprocessors/adas_sensors/ecu3_adas.py --dm 127.0.0.1:50052 --gateway 127.0.0.1:50051 --raw-rate 10 --no-ui --rate 0 --logs >/tmp/sdv_ecu3.log 2>&1 < /dev/null && \
+setsid -f python3 coprocessors/body/ecu4_body.py --gateway 127.0.0.1:50051 --grpc-listen 127.0.0.1:50054 --command-port 6010 --heartbeat 1.0 --rate 0 --logs >/tmp/sdv_ecu4.log 2>&1 < /dev/null && \
+sleep 3 && \
+setsid -f python3 hcp/hcp_orchestre.py --listen 127.0.0.1:50052 --ecu1 127.0.0.1:50053 --ecu4 127.0.0.1:50054 --gateway 127.0.0.1:50051 --target-speed 60.0 --logs >/tmp/sdv_hcp.log 2>&1 < /dev/null && \
+setsid -f python3 apps/sdv_dashboard_bridge.py --listen 127.0.0.1:8765 --broker 127.0.0.1:55555 --gateway 127.0.0.1:50051 --interval 0.1 --jpeg-quality 90 >/tmp/sdv_bridge.log 2>&1 < /dev/null && \
+setsid -f python3 -m http.server 8000 --directory apps >/tmp/sdv_http.log 2>&1 < /dev/null && \
+sleep 2 && \
+printf 'Pipeline lancé.\nDashboard : http://127.0.0.1:8000/sdv_monitoring_dashboard.html\nLogs      : /tmp/sdv_*.log\n'
+```
+
+### Arrêt de l'instance
+
+Arrêt des processus du pipeline (libère les ports utilisés) :
+
+```bash
+fuser -k 55555/tcp 50051/tcp 50052/tcp 50053/tcp 50054/tcp 8765/tcp 8000/tcp
+pkill -x webots-bin
 ```
 
 ## Applications clientes
@@ -296,22 +331,50 @@ python3 apps/monitoring_system_app.py \
 ```bash
 cd /home/slaoui/sdv-kuksa
 # terminal 1 : bridge (KUKSA val.v2 + MonitoringStream du gateway)
+# --jpeg-quality ne sert que de secours si la frame reçue n'est pas déjà JPEG
 python3 apps/sdv_dashboard_bridge.py \
   --listen 127.0.0.1:8765 \
   --broker 127.0.0.1:55555 \
   --gateway 127.0.0.1:50051 \
   --interval 0.1 \
-  --jpeg-quality 70
+  --jpeg-quality 90
 
 # terminal 2 : servir la page, puis l'ouvrir dans le navigateur
 python3 -m http.server 8000 --directory apps
 xdg-open http://127.0.0.1:8000/sdv_monitoring_dashboard.html
 ```
 
-La caméra est encodée en JPEG via Pillow (fallback OpenCV) : installer
-`python3-pil` ou `opencv-python` si nécessaire. Les valeurs scalaires
-proviennent du Databroker, la caméra et le LiDAR du `MonitoringStream` du
-gateway (même source que `monitoring_system_app.py`).
+La caméra est compressée **au plus tôt dans le contrôleur Webots** (JPEG,
+`libjpeg`, 4:4:4) : la charge UDP loopback passe de ~4,6 Mo/s (320×180 BGRA)
+à ~0,2–0,5 Mo/s. La qualité se règle avec `SDV_CAMERA_JPEG_QUALITY` (1–100,
+défaut 85, `0` = BGRA brut) dans l'environnement qui lance Webots. ECU3
+décode le JPEG pour la perception et transmet le JPEG tel quel au gateway ;
+le bridge le réexpédie sans réencodage. En secours (frame non JPEG), le
+bridge encode avec Pillow/OpenCV, qualité **90** et sous-échantillonnage
+**4:4:4** (`subsampling=0`). Installer `libjpeg-dev` pour recompiler le
+contrôleur et `python3-pil`/`opencv-python` pour le fallback. Les valeurs
+scalaires proviennent du Databroker, la caméra et le LiDAR du
+`MonitoringStream` du gateway (même source que `monitoring_system_app.py`).
+
+Vérification rapide du flux (attendu : caméra `enc=3` JPEG, LiDAR `enc=1`) :
+
+```bash
+cd /home/slaoui/sdv-kuksa
+python3 - <<'PY'
+import sys, grpc
+sys.path.insert(0, "common")
+import sdv_pb2 as pb, sdv_pb2_grpc as rpc
+
+stub = rpc.MonitoringStreamStub(grpc.insecure_channel("127.0.0.1:50051"))
+for bundle in stub.Subscribe(pb.SubscribeRequest(), timeout=10):
+    cam, lidar = bundle.front_camera, bundle.lidar
+    if not cam.data:
+        continue
+    print(f"cam   {cam.width}x{cam.height} enc={cam.encoding} ({len(cam.data)} octets)")
+    print(f"lidar {lidar.width} enc={lidar.encoding}")
+    break
+PY
+```
 
 ### Outils de lecture / publication
 
@@ -324,8 +387,16 @@ python3 apps/read_all_values.py \
   --rate 1.0
 ```
 
-Note : `--raw-rate 5` sur ECU3 est indispensable pour alimenter la
+Note : `--raw-rate 10` sur ECU3 est indispensable pour alimenter la
 caméra/LiDAR en direct dans l'onglet ADAS et le dashboard web.
+
+Résolution des capteurs (monde Webots) : caméra **320×180** (`Camera.width`,
+`Camera.height`, `antiAliasing TRUE`) et LiDAR **720 rayons**
+(`SickLms291.resolution`). Débit associé : ~0,2–0,5 Mo/s pour la caméra JPEG
+à 20 Hz (contre ~4,6 Mo/s en BGRA brut) et ~58 ko/s pour le LiDAR. Pour
+passer en 640×360, modifier `width`/`height` dans le monde ; le reste de la
+chaîne s'adapte automatiquement. `SDV_CAMERA_JPEG_QUALITY=0` force le
+contrôleur à envoyer du BGRA brut (utile pour comparer).
 
 ## Référence des flags
 
@@ -428,7 +499,7 @@ valeur utilisée quand le flag est omis.
 | `--broker` | `127.0.0.1:55555` | Adresse du KUKSA Databroker |
 | `--gateway` | `127.0.0.1:50051` | Adresse de la gateway (caméra/LiDAR) |
 | `--interval` | `0.1` | Période de poll des signaux (s) |
-| `--jpeg-quality` | `70` | Qualité JPEG de la caméra (1-100) |
+| `--jpeg-quality` | `90` | Qualité JPEG de secours si la frame n'est pas déjà JPEG (1-100) |
 
 ### Outils (`apps/read_all_values.py`)
 

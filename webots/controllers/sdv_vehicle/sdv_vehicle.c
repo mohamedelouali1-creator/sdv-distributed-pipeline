@@ -39,6 +39,10 @@ enum { X, Y, Z };
 
 #define TIME_STEP 50
 #define COMMAND_TIMEOUT 0.5
+#define CAMERA_JPEG_QUALITY 85
+
+static int camera_jpeg_quality = CAMERA_JPEG_QUALITY;
+static bool camera_jpeg_enabled = true;
 
 // Sensors
 static WbDeviceTag camera;
@@ -205,9 +209,19 @@ static void send_sensor(int sensor, int kind, int width, int height, int channel
 static void send_adas(double sim_time, const unsigned char *camera_image,
                       const float *lidar_ranges) {
   if (has_camera && camera_image) {
-    send_sensor(SDV_KIND_CAMERA, SDV_KIND_CAMERA, camera_width, camera_height, 4,
-                SDV_ENC_BGRA8, camera_image,
-                (size_t)camera_width * camera_height * 4, (float)camera_fov, sim_time);
+    unsigned char *jpeg = NULL;
+    unsigned long jpeg_size = 0;
+    if (camera_jpeg_enabled &&
+        ecu_bus_encode_jpeg(camera_image, camera_width, camera_height,
+                            camera_jpeg_quality, &jpeg, &jpeg_size)) {
+      send_sensor(SDV_KIND_CAMERA, SDV_KIND_CAMERA, camera_width, camera_height, 3,
+                  SDV_ENC_JPEG, jpeg, (size_t)jpeg_size, (float)camera_fov, sim_time);
+      free(jpeg);
+    } else {
+      send_sensor(SDV_KIND_CAMERA, SDV_KIND_CAMERA, camera_width, camera_height, 4,
+                  SDV_ENC_BGRA8, camera_image,
+                  (size_t)camera_width * camera_height * 4, (float)camera_fov, sim_time);
+    }
   }
   if (enable_collision_avoidance && lidar_ranges) {
     send_sensor(SDV_KIND_LIDAR, SDV_KIND_LIDAR, sick_width, 1, 1, SDV_ENC_FLOAT32,
@@ -363,6 +377,19 @@ int main(int argc, char **argv) {
   wbu_driver_init();
   ecu_bus_init();
   ecu_bus_init_rx(SDV_COMMAND_PORT);
+
+  const char *jpeg_quality = getenv("SDV_CAMERA_JPEG_QUALITY");
+  if (jpeg_quality) {
+    int value = atoi(jpeg_quality);
+    if (value == 0)
+      camera_jpeg_enabled = false;
+    else if (value >= 1 && value <= 100)
+      camera_jpeg_quality = value;
+  }
+  if (camera_jpeg_enabled)
+    printf("[controller] camera JPEG quality=%d\n", camera_jpeg_quality);
+  else
+    printf("[controller] camera JPEG disabled (BGRA raw)\n");
 
   robot_node = wb_supervisor_node_get_self();
 

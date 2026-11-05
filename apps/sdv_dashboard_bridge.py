@@ -38,6 +38,7 @@ for _path in (ROOT, os.path.join(ROOT, "gen"), os.path.join(ROOT, "common")):
 
 from kuksa.val.v2 import types_pb2, val_pb2, val_pb2_grpc
 import sdv_pb2, sdv_pb2_grpc
+import sdv_protocol as p
 
 VSS_PATHS = [
     "Vehicle.Speed",
@@ -120,13 +121,19 @@ def _vss_value(datapoint):
     return getattr(datapoint.value, typed)
 
 
-def _encode_camera_jpeg(frame, quality=70):
-    """Encode a BGRA8/RGB8 RawFrame as JPEG bytes for the browser canvas."""
+def _encode_camera_jpeg(frame, quality=90):
+    """Return JPEG bytes for the browser canvas.
+
+    Frames already encoded by the Webots controller (ENC_JPEG) are forwarded
+    untouched; raw BGRA8/RGB8 frames are encoded here as a fallback.
+    """
     width, height = int(frame.width), int(frame.height)
     channels = int(frame.channels or 4)
     raw = bytes(frame.data)
     if width <= 0 or height <= 0 or not raw:
         return None
+    if int(getattr(frame, "encoding", p.ENC_BGRA8)) == p.ENC_JPEG:
+        return raw
     try:
         from PIL import Image
     except ImportError:
@@ -147,7 +154,7 @@ def _encode_camera_jpeg(frame, quality=70):
     else:
         return None
     out = io.BytesIO()
-    image.save(out, format="JPEG", quality=quality)
+    image.save(out, format="JPEG", quality=quality, subsampling=0)
     return out.getvalue()
 
 
@@ -229,7 +236,7 @@ class ValueFeeder(threading.Thread):
 class MonitoringFeeder(threading.Thread):
     """Streams camera + LiDAR frames from the Gateway MonitoringStream and pushes them."""
 
-    def __init__(self, gateway, hub, timeout=3600.0, quality=70):
+    def __init__(self, gateway, hub, timeout=3600.0, quality=90):
         super().__init__(name="sdv-bridge-monitoring", daemon=True)
         self.gateway = gateway
         self.hub = hub
@@ -414,7 +421,7 @@ def main():
     parser.add_argument("--broker", default="127.0.0.1:55555")
     parser.add_argument("--gateway", default="127.0.0.1:50051")
     parser.add_argument("--interval", type=float, default=0.1)
-    parser.add_argument("--jpeg-quality", type=int, default=70)
+    parser.add_argument("--jpeg-quality", type=int, default=90)
     args = parser.parse_args()
     host, port_str = args.listen.rsplit(":", 1)
     port = int(port_str)

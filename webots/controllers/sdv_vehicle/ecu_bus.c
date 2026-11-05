@@ -8,10 +8,13 @@
 #include <fcntl.h>
 #include <netinet/in.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
 #include <unistd.h>
 #include <poll.h>
+
+#include <jpeglib.h>
 
 #define SDV_BASE_PORT 6001
 /* Maximum IPv4 UDP payload. */
@@ -152,4 +155,62 @@ int ecu_bus_wait(int timeout_ms) {
   pfd.revents = 0;
   int r = poll(&pfd, 1, timeout_ms);
   return r;  /* >0 ready, 0 timeout, <0 error */
+}
+
+int ecu_bus_encode_jpeg(const unsigned char *bgra, int width, int height, int quality,
+                        unsigned char **out, unsigned long *out_size) {
+  if (!bgra || width <= 0 || height <= 0 || !out || !out_size)
+    return 0;
+
+  *out = NULL;
+  *out_size = 0;
+  if (quality < 1)
+    quality = 1;
+  if (quality > 100)
+    quality = 100;
+
+  unsigned char *row = malloc((size_t)width * 3);
+  if (!row)
+    return 0;
+
+  struct jpeg_compress_struct cinfo;
+  struct jpeg_error_mgr jerr;
+  cinfo.err = jpeg_std_error(&jerr);
+  jpeg_create_compress(&cinfo);
+
+  unsigned char *buffer = NULL;
+  unsigned long size = 0;
+  jpeg_mem_dest(&cinfo, &buffer, &size);
+
+  cinfo.image_width = (JDIMENSION)width;
+  cinfo.image_height = (JDIMENSION)height;
+  cinfo.input_components = 3;
+  cinfo.in_color_space = JCS_RGB;
+
+  jpeg_set_defaults(&cinfo);
+  jpeg_set_quality(&cinfo, quality, TRUE);
+  /* 4:4:4 chroma: avoid the color blur of the default 4:2:0 subsampling. */
+  cinfo.comp_info[0].h_samp_factor = 1;
+  cinfo.comp_info[0].v_samp_factor = 1;
+  jpeg_start_compress(&cinfo, TRUE);
+
+  while (cinfo.next_scanline < cinfo.image_height) {
+    const unsigned char *src =
+        bgra + (size_t)cinfo.next_scanline * (size_t)width * 4;
+    for (int x = 0; x < width; ++x) {
+      row[x * 3 + 0] = src[x * 4 + 2];
+      row[x * 3 + 1] = src[x * 4 + 1];
+      row[x * 3 + 2] = src[x * 4 + 0];
+    }
+    JSAMPROW scanline = row;
+    jpeg_write_scanlines(&cinfo, &scanline, 1);
+  }
+
+  jpeg_finish_compress(&cinfo);
+  jpeg_destroy_compress(&cinfo);
+  free(row);
+
+  *out = buffer;
+  *out_size = size;
+  return 1;
 }

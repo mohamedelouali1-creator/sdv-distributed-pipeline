@@ -605,6 +605,7 @@ DEF BMW_X5 BmwX5 {
   sensorsSlotFront [
     SickLms291 {
       translation 0.06 0 0
+      resolution 720
     }
   ]
   sensorsSlotTop [
@@ -630,7 +631,9 @@ DEF BMW_X5 BmwX5 {
         }
       ]
       fieldOfView 1
-      width 128
+      width 320
+      height 180
+      antiAliasing TRUE
     }
   ]
   sensorsSlotCenter [

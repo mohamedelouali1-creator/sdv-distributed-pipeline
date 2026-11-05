@@ -27,6 +27,7 @@ import numpy as np
 from kuksa.val.v2 import types_pb2, val_pb2, val_pb2_grpc
 import sdv_pb2
 import sdv_pb2_grpc
+import sdv_protocol as p
 
 import tkinter as tk
 from tkinter import ttk, font as tkfont
@@ -184,6 +185,20 @@ class RawStreamClient(threading.Thread):
 
 
 def _decode_camera(frame):
+    if int(getattr(frame, "encoding", p.ENC_BGRA8)) == p.ENC_JPEG:
+        raw = np.frombuffer(frame.data, dtype=np.uint8)
+        try:
+            import cv2
+
+            image = cv2.imdecode(raw, cv2.IMREAD_COLOR)
+            if image is not None:
+                return image[:, :, ::-1]
+        except ImportError:
+            pass
+        from PIL import Image
+        import io
+
+        return np.array(Image.open(io.BytesIO(frame.data)).convert("RGB"))
     return np.frombuffer(frame.data, dtype=np.uint8).reshape(
         frame.height, frame.width, 4
     )[:, :, [2, 1, 0]]

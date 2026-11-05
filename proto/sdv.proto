@@ -18,7 +18,8 @@ message RawFrame {
   uint32 height = 2;
   uint32 channels = 3;
   double fov = 4;        // rad
-  bytes data = 5;        // BGRA8 for cameras, little-endian float32 for LiDAR
+  bytes data = 5;        // BGRA8, JPEG or little-endian float32
+  uint32 encoding = 6;   // 0=BGRA8, 1=FLOAT32, 2=RADAR, 3=JPEG
 }
 
 message ProcessedPerception {

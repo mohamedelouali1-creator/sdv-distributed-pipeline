@@ -21,7 +21,7 @@ null :=
 space := $(null) $(null)
 WEBOTS_HOME_PATH?=$(subst $(space),\ ,$(strip $(subst \,/,$(WEBOTS_HOME))))
 
-LIBRARIES = -ldriver -lcar
+LIBRARIES = -ldriver -lcar -ljpeg
 
 # The controller is split into several C files.
 C_SOURCES = sdv_vehicle.c ecu_bus.c

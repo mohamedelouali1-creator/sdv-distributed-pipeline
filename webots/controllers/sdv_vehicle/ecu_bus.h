@@ -59,7 +59,8 @@ enum {
 enum {
   SDV_ENC_BGRA8 = 0,   /* camera: width*height*4 bytes */
   SDV_ENC_FLOAT32 = 1, /* lidar range image: float32 */
-  SDV_ENC_RADAR = 2    /* array of radar targets */
+  SDV_ENC_RADAR = 2,   /* array of radar targets */
+  SDV_ENC_JPEG = 3     /* camera: JPEG-compressed RGB stream */
 };
 
 /* Body door/window indices */
@@ -181,6 +182,11 @@ typedef struct __attribute__((packed)) {
   int32_t gear;            /* current gear */
   double steering_angle;   /* applied steering angle, rad */
 } SdvFeedback;
+
+/* Encode BGRA8 pixels as a JPEG buffer allocated with malloc().
+ * The caller owns *out and must free() it. Returns 1 on success. */
+int ecu_bus_encode_jpeg(const unsigned char *bgra, int width, int height, int quality,
+                        unsigned char **out, unsigned long *out_size);
 
 void ecu_bus_init(void);
 void ecu_bus_send(int domain, const void *buffer, size_t length);

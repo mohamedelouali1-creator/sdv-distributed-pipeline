@@ -47,15 +47,47 @@ PUBLISH_PERIOD = 0.05  # 20 Hz, same cadence as the former camera loop
 DATA_TIMEOUT = 0.5
 
 
-def decode_camera(msg):
-    """BGRA8 (Webots/Linux) -> RGB numpy array (height, width, 3)."""
-    width, height, channels = msg["width"], msg["height"], msg["channels"]
+def decode_bgr(msg):
+    """Decode a camera message (BGRA8 or JPEG) to a BGR uint8 array."""
+    width, height = int(msg["width"]), int(msg["height"])
+    channels = int(msg["channels"])
+    encoding = int(msg.get("encoding", p.ENC_BGRA8))
+
+    if encoding == p.ENC_JPEG:
+        raw = np.frombuffer(msg["data"], dtype=np.uint8)
+        try:
+            import cv2
+
+            image = cv2.imdecode(raw, cv2.IMREAD_COLOR)
+            if image is not None:
+                return image
+        except ImportError:
+            pass
+        try:
+            from PIL import Image
+            import io
+
+            rgb = np.array(Image.open(io.BytesIO(msg["data"])).convert("RGB"))
+            return rgb[:, :, ::-1]
+        except ImportError:
+            return None
+
     raw = np.frombuffer(msg["data"], dtype=np.uint8)
     if channels == 4:
-        return raw.reshape(height, width, 4)[:, :, [2, 1, 0]]
+        return raw.reshape(height, width, 4)[:, :, :3]
     if channels == 3:
-        return raw.reshape(height, width, 3)[:, :, ::-1]
+        return raw.reshape(height, width, 3)
     return raw.reshape(height, width)
+
+
+def decode_camera(msg):
+    """Camera message (BGRA8 or JPEG) -> RGB numpy array (height, width, 3)."""
+    image = decode_bgr(msg)
+    if image is None:
+        return np.zeros((int(msg["height"]), int(msg["width"]), 3), dtype=np.uint8)
+    if image.ndim == 3:
+        return image[:, :, ::-1].copy()
+    return image
 
 
 def decode_lidar(msg):
@@ -68,9 +100,11 @@ def decode_lidar(msg):
     return angles, ranges
 
 
-def process_camera_image(data, width, height, fov):
+def process_camera_image(image, fov):
     """Return the yellow-line angle (rad), or None (port of the C code)."""
-    image = np.frombuffer(data, dtype=np.uint8).reshape(height, width, 4)
+    if image is None or image.ndim < 3:
+        return None
+    height, width = image.shape[:2]
     b = image[:, :, 0].astype(np.int16)
     g = image[:, :, 1].astype(np.int16)
     r = image[:, :, 2].astype(np.int16)
@@ -222,23 +256,40 @@ def build_perception_frame(state, seq, include_front, include_chase, include_lid
     )
 
     if include_front and state["front_raw"] is not None:
-        data, width, height, fov = state["front_raw"]
+        data, width, height, fov, encoding = state["front_raw"]
         frame.front_camera.CopyFrom(
             sdv_pb2.RawFrame(
-                width=width, height=height, channels=4, fov=fov, data=data
+                width=width,
+                height=height,
+                channels=4 if encoding == p.ENC_BGRA8 else 3,
+                fov=fov,
+                data=data,
+                encoding=encoding,
             )
         )
     if include_chase and state["chase_raw"] is not None:
-        data, width, height, fov = state["chase_raw"]
+        data, width, height, fov, encoding = state["chase_raw"]
         frame.chase_camera.CopyFrom(
             sdv_pb2.RawFrame(
-                width=width, height=height, channels=4, fov=fov, data=data
+                width=width,
+                height=height,
+                channels=4 if encoding == p.ENC_BGRA8 else 3,
+                fov=fov,
+                data=data,
+                encoding=encoding,
             )
         )
     if include_lidar and state["lidar_raw"] is not None:
         data, width, fov = state["lidar_raw"]
         frame.lidar.CopyFrom(
-            sdv_pb2.RawFrame(width=width, height=1, channels=1, fov=fov, data=data)
+            sdv_pb2.RawFrame(
+                width=width,
+                height=1,
+                channels=1,
+                fov=fov,
+                data=data,
+                encoding=p.ENC_FLOAT32,
+            )
         )
 
     return frame
@@ -394,11 +445,13 @@ class AdasReceiver(threading.Thread):
 
             if msg["kind"] == p.KIND_CAMERA:
                 width, height, fov = msg["width"], msg["height"], msg["fov"]
-                self.state["camera_raw"] = (msg["data"], width, height, msg["channels"])
+                encoding = int(msg.get("encoding", p.ENC_BGRA8))
+                image = decode_bgr(msg)
+                self.state["camera_raw"] = image
                 self.state["camera_shape"] = (height, width, 3)
-                self.state["front_raw"] = (msg["data"], width, height, fov)
+                self.state["front_raw"] = (msg["data"], width, height, fov, encoding)
                 self.state["line_angle"] = self.angle_filter.update(
-                    process_camera_image(msg["data"], width, height, fov)
+                    process_camera_image(image, fov)
                 )
                 self.state["camera_seq"] += 1
                 self.state["frame_seq"] = int(msg["seq"])
@@ -414,9 +467,10 @@ class AdasReceiver(threading.Thread):
                         if self.state["line_angle"] is None
                         else f"{math.degrees(self.state['line_angle']):+.1f}deg"
                     )
+                    enc_name = "jpeg" if encoding == p.ENC_JPEG else "bgra"
                     print(
                         f"[ECU3-ADAS] t={msg['time']:.2f}s camera "
-                        f"{width}x{height}x{msg['channels']} "
+                        f"{width}x{height}x{msg['channels']} {enc_name} "
                         f"{len(msg['data'])}B fov={fov:.2f}rad line={line_text}",
                         flush=True,
                     )
@@ -429,6 +483,7 @@ class AdasReceiver(threading.Thread):
                     msg["width"],
                     msg["height"],
                     msg["fov"],
+                    int(msg.get("encoding", p.ENC_BGRA8)),
                 )
                 self.versions["chase"] += 1
                 if self._rate_ok("chase", now):
@@ -541,14 +596,28 @@ class AdasReceiver(threading.Thread):
             self._raw_seq += 1
             bundle = sdv_pb2.RawBundle(seq=self._raw_seq, sim_time=self.state.get("time", 0.0))
             if front is not None:
-                data, width, height, fov = front
+                data, width, height, fov, encoding = front
                 bundle.front_camera.CopyFrom(
-                    sdv_pb2.RawFrame(width=width, height=height, channels=4, fov=fov, data=data)
+                    sdv_pb2.RawFrame(
+                        width=width,
+                        height=height,
+                        channels=4 if encoding == p.ENC_BGRA8 else 3,
+                        fov=fov,
+                        data=data,
+                        encoding=encoding,
+                    )
                 )
             if lidar is not None:
                 data, width, fov = lidar
                 bundle.lidar.CopyFrom(
-                    sdv_pb2.RawFrame(width=width, height=1, channels=1, fov=fov, data=data)
+                    sdv_pb2.RawFrame(
+                        width=width,
+                        height=1,
+                        channels=1,
+                        fov=fov,
+                        data=data,
+                        encoding=p.ENC_FLOAT32,
+                    )
                 )
             self._last_raw_publish = now
         self.monitoring_publisher.submit(bundle)
@@ -716,7 +785,9 @@ def main():
             seen_versions["camera"] = versions["camera"]
             raw = state.get("camera_raw")
             image = None
-            if raw is not None:
+            if isinstance(raw, np.ndarray):
+                image = raw[:, :, ::-1].copy() if raw.ndim == 3 else raw
+            elif raw is not None:
                 data, width, height, channels = raw
                 if channels == 4:
                     image = np.frombuffer(data, dtype=np.uint8).reshape(height, width, 4)[:, :, [2, 1, 0]]
