@@ -69,11 +69,19 @@ VSS_SIGNALS = {
         ("wiper_mode", "Vehicle.Body.Windshield.Front.Wiping.Mode", "string"),
     ],
     "decision": [
-        ("steer_deg", "Vehicle.Chassis.SteeringWheel.Angle", "float"),
+        ("steer_deg", "Vehicle.Chassis.SteeringWheel.Angle", "int32"),
         ("target_kmh", "Vehicle.ADAS.CruiseControl.SpeedSet", "float"),
-        ("enabled", "Vehicle.ADAS.IsEngaged", "bool"),
+        ("enabled", "Vehicle.ADAS.CruiseControl.IsActive", "bool"),
     ],
 }
+
+# Door order in SdvBody: FL, FR, RL, RR.
+BODY_DOOR_PATHS = (
+    "Vehicle.Cabin.Door.Row1.DriverSide",
+    "Vehicle.Cabin.Door.Row1.PassengerSide",
+    "Vehicle.Cabin.Door.Row2.DriverSide",
+    "Vehicle.Cabin.Door.Row2.PassengerSide",
+)
 
 
 def _finite(value):
@@ -195,6 +203,7 @@ def _normalize_body(msg):
         "doors": list(msg.door_open),
         "windows": list(msg.window_position),
         "locked": list(msg.door_locked),
+        "rear_dumper": int(msg.rear_dumper),
     }
 
 
@@ -259,6 +268,30 @@ class DatabrokerPublisher(threading.Thread):
             if value is None:
                 continue
             self._publish(path, kind, value, sim_time)
+
+        if source == "body":
+            doors = data.get("doors") or []
+            windows = data.get("windows") or []
+            locked = data.get("locked") or []
+            for index, base in enumerate(BODY_DOOR_PATHS):
+                if index < len(doors):
+                    self._publish(f"{base}.IsOpen", "bool", bool(doors[index]), sim_time)
+                if index < len(windows):
+                    self._publish(
+                        f"{base}.Window.Position", "uint32", int(windows[index]), sim_time
+                    )
+                if index < len(locked):
+                    self._publish(
+                        f"{base}.IsLocked", "bool", bool(locked[index]), sim_time
+                    )
+            rear_dumper = data.get("rear_dumper")
+            if rear_dumper is not None:
+                self._publish(
+                    "Vehicle.Body.Trunk.Rear.IsOpen",
+                    "bool",
+                    int(rear_dumper) > 50,
+                    sim_time,
+                )
 
     def run(self):
         while True:

@@ -77,13 +77,66 @@ class CommandService(sdv_pb2_grpc.VehicleCommandServiceServicer):
             return self.command, self.received_at, self.count
 
 
+class ManualCommandService(sdv_pb2_grpc.ManualDriveServiceServicer):
+    """Manual driving commands (Drive app -> HCP -> ECU1 -> controller).
+
+    Commands are clamped here (final safety clamp) and forwarded to the
+    Webots controller over UDP 6010 with the SDVM magic; the controller
+    applies them only in DRIVE_MODE=MANUAL (watchdog fail-safe otherwise).
+    """
+
+    def __init__(self, sock, addr):
+        self.lock = threading.Lock()
+        self.command = None
+        self.received_at = 0.0
+        self.count = 0
+        self.sock = sock
+        self.addr = addr
+
+    def _send(self, cmd, seq_counter):
+        try:
+            self.sock.sendto(
+                p.pack_manual_command(seq_counter, float(cmd.steering_angle),
+                                      float(cmd.throttle), float(cmd.brake),
+                                      int(cmd.gear), int(cmd.mode)),
+                self.addr,
+            )
+        except Exception:
+            pass
+
+    def SendCommand(self, request, context):
+        command = sdv_pb2.ManualDriveCommand(
+            seq=request.seq,
+            sim_time=request.sim_time,
+            steering_angle=clamp(float(request.steering_angle), -0.5, 0.5),
+            throttle=clamp(float(request.throttle), 0.0, 1.0),
+            brake=clamp(float(request.brake), 0.0, 1.0),
+            gear=int(request.gear),
+            mode=p.DRIVE_MODE_MANUAL if int(request.mode) == p.DRIVE_MODE_MANUAL
+            else p.DRIVE_MODE_AUTO,
+        )
+        with self.lock:
+            self.command = command
+            self.received_at = time.monotonic()
+            self.count += 1
+            seq = self.count
+        self._send(command, seq)
+        return sdv_pb2.Ack(ok=True, message="manual command accepted")
+
+    def latest(self):
+        with self.lock:
+            return self.command, self.received_at, self.count
+
+
 def start_grpc(listen, sock, addr):
     server = grpc.server(futures.ThreadPoolExecutor(max_workers=4))
     service = CommandService(sock, addr)
+    manual_service = ManualCommandService(sock, addr)
     sdv_pb2_grpc.add_VehicleCommandServiceServicer_to_server(service, server)
+    sdv_pb2_grpc.add_ManualDriveServiceServicer_to_server(manual_service, server)
     server.add_insecure_port(listen)
     server.start()
-    return server, service
+    return server, service, manual_service
 
 
 def drain_dynamics(sock, reassembler, state):
@@ -157,11 +210,12 @@ def main():
         "dynamics_time": 0.0,
     }
 
-    server, service = start_grpc(args.grpc_listen, command_sock, command_addr)
+    server, service, manual_service = start_grpc(args.grpc_listen, command_sock, command_addr)
     telemetry = TelemetryPublisher(args.gateway, "ECU1")
     telemetry.start()
     print(
-        f"[ECU1] gRPC on {args.grpc_listen} | dynamics :{p.DOMAIN_PORTS[p.DOMAIN_DYNAMICS]} "
+        f"[ECU1] gRPC on {args.grpc_listen} (VehicleCommandService + ManualDriveService) "
+        f"| dynamics :{p.DOMAIN_PORTS[p.DOMAIN_DYNAMICS]} "
         f"| feedback :{p.FEEDBACK_PORT} | commands -> :{p.COMMAND_PORT} "
         f"| telemetry -> {args.gateway}",
         flush=True,
@@ -169,6 +223,7 @@ def main():
 
     last_steer = 0.0
     seq = 0
+    mseq = 0
     last_print = 0.0
     last_telemetry = 0.0
     telemetry_seq = 0
@@ -205,6 +260,20 @@ def main():
                     p.pack_command(seq, steer, target_speed, enabled, fs), command_addr
                 )
             # else: stop sending -> controller watchdog triggers fail-safe (B2)
+
+            # Relay the latest manual command (same watchdog semantics); the
+            # controller applies it only in DRIVE_MODE=MANUAL.
+            mcmd, mcmd_time, _ = manual_service.latest()
+            mcmd_age = now - mcmd_time if mcmd_time else 1e9
+            mcmd_timeout = mcmd is None or mcmd_age > args.command_timeout
+            if not mcmd_timeout:
+                mseq += 1
+                command_sock.sendto(
+                    p.pack_manual_command(mseq, float(mcmd.steering_angle),
+                                          float(mcmd.throttle), float(mcmd.brake),
+                                          int(mcmd.gear), int(mcmd.mode)),
+                    command_addr,
+                )
 
             now = time.monotonic()
             dynamics = state["dynamics"]
@@ -243,11 +312,18 @@ def main():
                 speed = state["speed_kmh"]
                 rpm = state["feedback"]["rpm"] if state["feedback"] is not None else float("nan")
                 rpm_text = f"{rpm:.0f}" if math.isfinite(rpm) else "n/a"
+                if mcmd is None:
+                    manual_text = "manual=n/a"
+                else:
+                    manual_text = (f"manual mode={mcmd.mode} gear={mcmd.gear} "
+                                   f"thr={mcmd.throttle:.2f} brk={mcmd.brake:.2f} "
+                                   f"age={min(mcmd_age, 99.0):.2f}s")
                 print(
                     f"[ECU1] v={speed:5.1f}km/h target={target_speed:5.1f} "
                     f"steer={steer:+.3f}rad enabled={enabled} "
                     f"rpm={rpm_text:>6} dm_age={min(age, 99.0):.2f}s "
-                    f"{'SAFE-STOP' if timeout else ('RUN' if enabled else 'DISABLED')}",
+                    f"{'SAFE-STOP' if timeout else ('RUN' if enabled else 'DISABLED')} "
+                    f"{manual_text}",
                     flush=True,
                 )
 

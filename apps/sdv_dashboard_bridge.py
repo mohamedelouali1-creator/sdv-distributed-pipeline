@@ -23,6 +23,7 @@ import io
 import json
 import math
 import os
+import socket
 import socketserver
 import struct
 import sys
@@ -342,7 +343,16 @@ class BridgeHandler(socketserver.BaseRequestHandler):
 
     def _read_exact(self, n):
         while len(self.buf) < n:
-            chunk = self.request.recv(65536)
+            try:
+                chunk = self.request.recv(65536)
+            except socket.timeout:
+                # Browsers only receive data and never send frames unless the
+                # page is closing. An idle read timeout must not drop the
+                # connection, otherwise the dashboard loses live values after
+                # 30 s and falls back to its simulation.
+                continue
+            except (ConnectionResetError, OSError):
+                return None
             if not chunk:
                 return None
             self.buf += chunk

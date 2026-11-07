@@ -27,6 +27,7 @@
 #define SDV_CMD_MAGIC 0x53445643u /* ASCII "SDVC" */
 #define SDV_FB_MAGIC 0x53445646u  /* ASCII "SDVF" */
 #define SDV_BODY_CMD_MAGIC 0x53445642u /* ASCII "SDVB" */
+#define SDV_MANUAL_CMD_MAGIC 0x5344564Du /* ASCII "SDVM" */
 
 /* Domain / port mapping: domain i -> 127.0.0.1:(6001 + i) */
 enum {
@@ -148,9 +149,10 @@ typedef struct __attribute__((packed)) {
   uint8_t door_open[SDV_DOOR_COUNT];
   uint8_t window_position[SDV_DOOR_COUNT]; /* percent 0..100 */
   uint8_t door_locked[SDV_DOOR_COUNT];
+  uint8_t rear_dumper; /* percent 0..100 (0 closed, 100 fully open) */
 } SdvBody;
 
-/* Client apps -> ECU4 -> controller: body command (lights / wipers). */
+/* Client apps -> ECU4 -> controller: body command (lights / wipers / doors / windows). */
 typedef struct __attribute__((packed)) {
   uint32_t magic;  /* SDV_BODY_CMD_MAGIC */
   uint32_t seq;    /* monotonically increasing */
@@ -159,7 +161,21 @@ typedef struct __attribute__((packed)) {
   uint8_t dipped;    /* 0/1 */
   uint8_t antifog;   /* 0/1 */
   int32_t wiper;     /* 0 down, 1 slow, 2 normal, 3 fast */
+  uint8_t door_open[SDV_DOOR_COUNT];      /* 0/1, index: FL, FR, RL, RR */
+  uint8_t window_position[SDV_DOOR_COUNT]; /* percent 0..100 (0 closed) */
+  uint8_t rear_dumper; /* percent 0..100 (0 closed) */
 } SdvBodyCommand;
+
+/* Manual drive command (Drive app -> HCP -> ECU1 -> controller, DRIVE_MODE=1). */
+typedef struct __attribute__((packed)) {
+  uint32_t magic;          /* SDV_MANUAL_CMD_MAGIC */
+  uint32_t seq;            /* monotonically increasing */
+  double steering_angle;   /* wheel angle, rad */
+  double throttle;         /* 0..1 */
+  double brake;            /* 0..1 */
+  int32_t gear;            /* -1 reverse, 0 neutral, 1.. forward */
+  int32_t mode;            /* 0=AUTO (pipeline actuel), 1=MANUAL */
+} SdvManualCommand;
 
 /* ECU 1 -> controller: actuation command computed by ECU Dynamics. */
 typedef struct __attribute__((packed)) {

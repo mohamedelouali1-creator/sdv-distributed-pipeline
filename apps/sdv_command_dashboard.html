@@ -1,0 +1,925 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>SDV Command Dashboard</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600&family=Saira+Condensed:wght@500;600;700&display=swap">
+<style>
+/* Layout concept: the monitoring wall turned into a driver's station.
+   Hero = clickable top-view vehicle (doors, trunk, lights, wipers). Below it the
+   cockpit: leather steering wheel, organ + hanging pedals, shifter gate.
+   Same night-cockpit look as sdv_monitoring_dashboard.html. */
+:root {
+  --bg: #0a0d13; --panel: #10151e; --panel-2: #151c28; --line: #212a39; --line-2: #2f3b50;
+  --ink: #e3e9f4; --ink-2: #8896ab; --ink-3: #566174;
+  --accent: #4cc9f0; --ok: #3ddc97; --warn: #ffb020; --crit: #ff5d62;
+  --f-display: 'Saira Condensed', 'Arial Narrow', 'Helvetica Neue', sans-serif;
+  --f-body: 'IBM Plex Sans', system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --f-mono: 'IBM Plex Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0; background: var(--bg);
+  background-image: radial-gradient(1100px 520px at 50% -8%, #14233a 0%, rgba(10,13,19,0) 62%);
+  color: var(--ink); font: 14px/1.45 var(--f-body);
+  padding-block: 14px 28px;
+  padding-left: max(16px, env(safe-area-inset-left, 0px));
+  padding-right: max(16px, env(safe-area-inset-right, 0px));
+}
+button, select { font: inherit; color: inherit; }
+button { cursor: pointer; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+h1, h2, h3, p, ul { margin: 0; padding: 0; }
+ul { list-style: none; }
+.app { max-width: 1480px; margin: 0 auto; display: grid; gap: 14px; }
+
+/* header */
+.top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px 20px; }
+.brand { display: flex; align-items: center; gap: 12px; min-width: 0; }
+.brand svg { width: 34px; height: 34px; flex: none; }
+.brand h1 { font: 600 24px/1.05 var(--f-display); letter-spacing: .04em; text-transform: uppercase; }
+.brand p { font: 11px var(--f-mono); color: var(--ink-3); margin-top: 3px; }
+.top-r { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.pill { --st: var(--ok); display: inline-flex; align-items: center; gap: 7px; padding: 4px 11px; border-radius: 999px; border: 1px solid var(--line-2); background: var(--panel); font: 500 11px var(--f-mono); color: var(--ink-2); white-space: nowrap; }
+.dot { width: 7px; height: 7px; border-radius: 50%; background: var(--st, var(--ok)); box-shadow: 0 0 8px var(--st, var(--ok)); flex: none; }
+.st-ok { --st: var(--ok); } .st-warn { --st: var(--warn); } .st-crit { --st: var(--crit); } .st-acc { --st: var(--accent); }
+.pill.tinted { color: var(--st); border-color: color-mix(in srgb, var(--st) 45%, var(--line-2)); background: color-mix(in srgb, var(--st) 9%, var(--panel)); }
+
+/* grid + cards */
+.grid { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 14px; }
+.c-mode { grid-column: span 3; } .c-veh { grid-column: span 6; } .c-lights { grid-column: span 3; }
+.c-wheel { grid-column: span 4; } .c-pedals { grid-column: span 4; } .c-gear { grid-column: span 4; }
+.c-win { grid-column: span 6; } .c-doors { grid-column: span 3; } .c-log { grid-column: span 3; }
+.card { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 14px 16px 16px; min-width: 0; display: flex; flex-direction: column; gap: 12px; }
+.card-h { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; min-width: 0; }
+.lbl { font: 500 11px var(--f-body); letter-spacing: .15em; text-transform: uppercase; color: var(--ink-2); }
+.vss { font: 10px var(--f-mono); color: var(--ink-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.cap { font: 11px var(--f-body); color: var(--ink-2); text-align: center; }
+.cap small { display: block; font: 9.5px var(--f-mono); color: var(--ink-3); }
+.stat { background: var(--panel-2); border: 1px solid var(--line); border-radius: 10px; padding: 7px 10px; min-width: 0; }
+.stat .k { display: block; font: 500 10px var(--f-body); letter-spacing: .12em; text-transform: uppercase; color: var(--ink-3); }
+.stat b { font: 600 20px/1.15 var(--f-display); font-variant-numeric: tabular-nums; }
+.stat b small { font: 500 10px var(--f-body); color: var(--ink-2); margin-left: 3px; }
+.stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+
+/* buttons + segmented */
+.btn { display: inline-flex; align-items: center; justify-content: center; gap: 8px; padding: 8px 12px; border-radius: 10px; border: 1px solid var(--line-2); background: var(--panel-2); color: var(--ink); font: 500 12.5px var(--f-body); transition: border-color .15s, background .15s; }
+.btn:hover { border-color: var(--accent); }
+.btn:active { transform: translateY(1px); }
+.btn.danger { --st: var(--crit); border-color: color-mix(in srgb, var(--crit) 60%, var(--line)); background: color-mix(in srgb, var(--crit) 16%, var(--panel-2)); color: #ffd9da; font: 700 15px var(--f-display); letter-spacing: .14em; text-transform: uppercase; padding: 13px 12px; box-shadow: 0 0 18px color-mix(in srgb, var(--crit) 18%, transparent); }
+.btn.danger:hover { background: color-mix(in srgb, var(--crit) 30%, var(--panel-2)); border-color: var(--crit); }
+.btn[aria-pressed="true"] { border-color: color-mix(in srgb, var(--st, var(--accent)) 65%, var(--line)); color: var(--st, var(--accent)); background: color-mix(in srgb, var(--st, var(--accent)) 12%, var(--panel-2)); }
+.btn.sm { padding: 5px 9px; font-size: 11.5px; border-radius: 8px; }
+.stack { display: grid; gap: 8px; }
+.seg { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 4px; padding: 4px; border-radius: 12px; background: var(--panel-2); border: 1px solid var(--line); }
+.seg button { border: 1px solid transparent; background: transparent; border-radius: 9px; padding: 8px 6px; color: var(--ink-2); font: 500 12px var(--f-mono); min-width: 0; }
+.seg button:hover { color: var(--ink); }
+.seg button[aria-pressed="true"] { color: var(--bg); background: var(--accent); font-weight: 600; box-shadow: 0 0 14px color-mix(in srgb, var(--accent) 45%, transparent); }
+.seg.big button { padding: 13px 8px; font: 700 17px var(--f-display); letter-spacing: .12em; }
+.seg.big button[aria-pressed="true"].manual { background: var(--warn); box-shadow: 0 0 14px color-mix(in srgb, var(--warn) 45%, transparent); }
+.note { font: 11.5px/1.5 var(--f-body); color: var(--ink-2); }
+.note b { color: var(--ink); font-weight: 500; }
+.kbd { font: 10.5px var(--f-mono); color: var(--ink-3); line-height: 1.7; }
+.kbd i { font-style: normal; border: 1px solid var(--line-2); border-radius: 5px; padding: 0 5px; color: var(--ink-2); background: var(--panel-2); }
+.sw { display: flex; align-items: center; gap: 8px; font: 12px var(--f-body); color: var(--ink-2); user-select: none; cursor: pointer; }
+.sw input { accent-color: var(--accent); width: 15px; height: 15px; margin: 0; }
+select { background: var(--panel-2); border: 1px solid var(--line-2); border-radius: 8px; padding: 4px 8px; font: 12px var(--f-mono); color: var(--ink); }
+.offline-banner { display: none; border-radius: 10px; padding: 8px 10px; border: 1px solid color-mix(in srgb, var(--crit) 50%, var(--line)); background: color-mix(in srgb, var(--crit) 10%, var(--panel-2)); color: #ffc4c6; font: 11.5px/1.45 var(--f-mono); }
+body.offline .offline-banner { display: block; }
+body.offline .live-only { opacity: .45; pointer-events: none; }
+.auto-banner { display: none; border-radius: 10px; padding: 8px 10px; border: 1px solid color-mix(in srgb, var(--accent) 40%, var(--line)); background: color-mix(in srgb, var(--accent) 8%, var(--panel-2)); color: var(--ink-2); font: 11.5px/1.45 var(--f-body); }
+body.auto .auto-banner { display: block; }
+body.auto .cockpit-body { opacity: .62; }
+.cockpit-body { display: flex; flex-direction: column; gap: 12px; align-items: center; transition: opacity .25s; }
+
+/* vehicle hero */
+.stage { position: relative; flex: 1; min-height: 430px; border-radius: 12px; border: 1px solid var(--line); overflow: hidden; background: radial-gradient(62% 58% at 50% 56%, #15253a 0%, #0c121b 72%); }
+.stage svg { width: 100%; height: 100%; display: block; position: absolute; inset: 0; }
+.hint { position: absolute; left: 12px; bottom: 10px; font: 10px var(--f-mono); color: var(--ink-3); pointer-events: none; }
+.chips { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
+.chip { --st: var(--ok); border: 1px solid var(--line); border-radius: 10px; padding: 6px 10px; background: var(--panel-2); min-width: 0; }
+.chip .k { display: block; font: 500 10px var(--f-body); letter-spacing: .12em; text-transform: uppercase; color: var(--ink-3); }
+.chip b { display: flex; align-items: center; gap: 7px; font: 500 12.5px var(--f-body); color: var(--st); white-space: nowrap; }
+.chip.st-warn, .chip.st-crit, .chip.st-acc { border-color: color-mix(in srgb, var(--st) 50%, var(--line)); }
+.t-ring { fill: none; stroke: var(--line); stroke-dasharray: 3 7; }
+.beam { opacity: 0; transition: opacity .25s; } .beam.on { opacity: 1; }
+.t-body { fill: url(#gBody); stroke: #3c4e6c; stroke-width: 1.6; }
+.t-roof { fill: #1c2739; stroke: #33445f; stroke-width: 1.2; }
+.t-glass { fill: url(#gGlass); stroke: #4b88a8; stroke-width: 1; }
+.t-lid { fill: rgba(255,176,32,0); stroke: #3b4d69; stroke-width: 1.2; transition: fill .25s; }
+.t-lid.open { fill: rgba(255,176,32,.38); stroke: var(--warn); stroke-dasharray: 5 4; }
+.hit { cursor: pointer; }
+.hit:hover .d-panel, .hit.t-lid:hover { stroke: var(--accent); }
+.d-panel { fill: #1d293c; stroke: #3b4d69; stroke-width: 1.2; transition: stroke .15s; }
+.door.open .d-panel { fill: rgba(255,93,98,.35); stroke: var(--crit); }
+.d-win { fill: #0b1019; } .d-glass { fill: url(#gGlass); } .d-open { fill: rgba(255,176,32,.35); }
+.tire { fill: #0a0e15; stroke: #4a566b; stroke-width: 1.4; }
+.tread { stroke: #313c50; stroke-width: 1.4; fill: none; }
+.lamp { fill: #3a465a; stroke: #55637a; stroke-width: 1; transition: fill .2s; }
+.lamp.on { fill: #fff3c4; stroke: #fff3c4; filter: drop-shadow(0 0 7px rgba(255,243,196,.9)); }
+.fogl { fill: #3a465a; transition: fill .2s; } .fogl.on { fill: #ffc766; filter: drop-shadow(0 0 6px rgba(255,199,102,.9)); }
+.tail { fill: #4a1a1e; transition: fill .15s; } .tail.on { fill: #c62b35; } .tail.brake { fill: #ff4a52; filter: drop-shadow(0 0 8px rgba(255,74,82,.95)); }
+.ind { fill: #3d3513; } .ind.on { fill: #ffb020; filter: drop-shadow(0 0 7px rgba(255,176,32,.95)); }
+.t-id { fill: #3b4d69; font: 600 12px var(--f-mono); letter-spacing: .3em; }
+.t-tag { fill: #566174; font: 600 10px var(--f-mono); }
+.blade { stroke: #e3e9f4; stroke-width: 2.6; stroke-linecap: round; }
+.blade-pivot { fill: #e3e9f4; }
+
+/* lights / stalks */
+.tiles { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.tile { --st: var(--ok); display: flex; flex-direction: column; gap: 5px; align-items: flex-start; text-align: left; padding: 10px; border-radius: 10px; border: 1px solid var(--line); background: var(--panel-2); color: var(--ink-3); min-width: 0; transition: border-color .15s, background .15s, color .15s; }
+.tile:hover { border-color: var(--line-2); color: var(--ink-2); }
+.tile svg { width: 24px; height: 24px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+.tile .t-name { font-size: 12px; color: var(--ink-2); }
+.tile .t-val { font: 600 12.5px var(--f-mono); }
+.tile[aria-pressed="true"] { color: var(--st); border-color: color-mix(in srgb, var(--st) 55%, var(--line)); background: color-mix(in srgb, var(--st) 10%, var(--panel-2)); box-shadow: 0 0 14px color-mix(in srgb, var(--st) 22%, transparent); }
+.stalk { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 6px; }
+.stalk button { --st: var(--ok); display: grid; place-items: center; gap: 2px; padding: 10px 4px; border-radius: 10px; border: 1px solid var(--line); background: var(--panel-2); color: var(--ink-3); font: 500 10.5px var(--f-mono); }
+.stalk button svg { width: 28px; height: 18px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.stalk button[aria-pressed="true"] { color: var(--st); border-color: color-mix(in srgb, var(--st) 55%, var(--line)); background: color-mix(in srgb, var(--st) 12%, var(--panel-2)); }
+.stalk button.off[aria-pressed="true"] { --st: var(--accent); }
+.dial { width: 100%; max-width: 250px; margin: 0 auto; display: block; touch-action: none; user-select: none; }
+.dial .dl { fill: var(--ink-3); font: 500 10.5px var(--f-mono); text-anchor: middle; dominant-baseline: middle; cursor: pointer; }
+.dial .dl.on { fill: var(--accent); font-weight: 600; }
+.dial .dl:hover { fill: var(--ink); }
+
+/* wheel */
+.wheel { width: 100%; max-width: 330px; display: block; touch-action: none; user-select: none; -webkit-user-select: none; cursor: grab; outline-offset: 4px; }
+.wheel.grab { cursor: grabbing; }
+.readout { font: 600 40px/1 var(--f-display); font-variant-numeric: tabular-nums; letter-spacing: .02em; }
+.readout small { font: 500 12px var(--f-body); color: var(--ink-2); letter-spacing: .15em; margin-left: 4px; }
+.row { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 8px 14px; }
+
+/* pedals */
+.pedal-pair { display: flex; gap: 18px; justify-content: center; align-items: flex-end; }
+.pedal { display: flex; flex-direction: column; align-items: center; gap: 6px; width: 46%; max-width: 170px; }
+.pedal svg { width: 100%; display: block; touch-action: none; user-select: none; -webkit-user-select: none; cursor: ns-resize; }
+.pedal output { font: 600 22px var(--f-display); font-variant-numeric: tabular-nums; }
+
+/* gear */
+.gear-wrap { display: flex; gap: 14px; align-items: center; justify-content: center; }
+.gear-wrap svg { width: 100%; max-width: 200px; display: block; touch-action: none; user-select: none; -webkit-user-select: none; }
+.gear-big { font: 700 72px/1 var(--f-display); color: var(--accent); text-shadow: 0 0 22px color-mix(in srgb, var(--accent) 50%, transparent); text-align: center; min-width: 70px; }
+.gear-side { display: grid; gap: 8px; justify-items: center; }
+.gl { fill: var(--ink-3); font: 600 15px var(--f-display); cursor: pointer; dominant-baseline: middle; }
+.gl.on { fill: var(--accent); }
+.gl:hover { fill: var(--ink); }
+
+/* windows / doors / log */
+.win-row { display: grid; grid-template-columns: 96px minmax(0, 76px) minmax(0, 1fr); gap: 10px; align-items: center; }
+.win-row .nm { color: var(--ink-2); font-size: 12.5px; }
+.glass { position: relative; height: 26px; border-radius: 6px; background: #0b1019; border: 1px solid var(--line-2); overflow: hidden; }
+.glass i { position: absolute; left: 0; right: 0; top: 0; background: linear-gradient(to bottom, rgba(111,214,255,.55), rgba(45,127,168,.32)); transition: height .25s; }
+.open-row { display: grid; grid-template-columns: 1fr auto; gap: 8px; align-items: center; font-size: 12.5px; }
+.open-row .nm { color: var(--ink-2); }
+.dbtn { --st: var(--ok); min-width: 84px; border: 1px solid color-mix(in srgb, var(--st) 40%, var(--line)); background: color-mix(in srgb, var(--st) 10%, var(--panel-2)); color: var(--st); border-radius: 8px; padding: 5px 8px; font: 500 11.5px var(--f-mono); }
+.dbtn.open { --st: var(--crit); }
+.dbtn:hover { filter: brightness(1.2); }
+.open-list { display: grid; gap: 8px; }
+.list { display: grid; gap: 6px; }
+.list li { display: flex; align-items: center; gap: 8px; font-size: 12px; padding: 6px 9px; border-radius: 8px; background: var(--panel-2); border: 1px solid var(--line); --st: var(--ok); min-width: 0; }
+.list li span.m { flex: 1; min-width: 0; overflow-wrap: anywhere; font-family: var(--f-mono); font-size: 11.5px; }
+.list li time { font: 10.5px var(--f-mono); color: var(--ink-3); }
+.list li.empty { color: var(--ink-2); }
+.frame { font: 11px/1.6 var(--f-mono); color: var(--ink-2); background: var(--panel-2); border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px; overflow-wrap: anywhere; }
+.foot { font: 11px/1.6 var(--f-mono); color: var(--ink-3); padding: 4px 2px 0; }
+.foot b { color: var(--ink-2); font-weight: 500; }
+.pulse { animation: pulse 1.2s ease-in-out infinite; }
+@keyframes pulse { 50% { opacity: .35; } }
+
+@media (max-width: 1200px) {
+  .c-veh { grid-column: span 12; order: -1; }
+  .c-mode, .c-lights, .c-doors, .c-log { grid-column: span 6; }
+  .c-wheel, .c-pedals, .c-gear { grid-column: span 12; }
+  .c-win { grid-column: span 12; }
+}
+@media (max-width: 720px) {
+  .grid > * { grid-column: span 12 !important; }
+  .stage { min-height: 380px; }
+  .brand h1 { font-size: 20px; }
+  .chips { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .win-row { grid-template-columns: 80px 56px minmax(0, 1fr); }
+}
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
+</style>
+</head>
+<body class="offline auto">
+<div class="app">
+  <header class="top">
+    <div class="brand">
+      <svg viewBox="0 0 32 32" aria-hidden="true"><rect x="1.5" y="1.5" width="29" height="29" rx="9" fill="none" stroke="#4cc9f0" stroke-width="1.6"/><circle cx="16" cy="16" r="9" fill="none" stroke="#4cc9f0" stroke-width="2.4"/><path d="M7 16h6M19 16h6M16 19v7" stroke="#e3e9f4" stroke-width="2" stroke-linecap="round"/><circle cx="16" cy="16" r="2" fill="#e3e9f4"/></svg>
+      <div><h1>SDV Command Dashboard</h1><p>App client → HCP · KUKSA val.v2 Actuate · via WebSocket bridge</p></div>
+    </div>
+    <div class="top-r">
+      <span class="pill st-crit tinted" id="pillBridge"><i class="dot"></i><span>Bridge offline</span></span>
+      <span class="pill st-warn tinted" id="pillHcp"><i class="dot"></i><span>HCP n/a</span></span>
+      <span class="pill st-acc tinted" id="pillMode"><i class="dot"></i><span>AUTO</span></span>
+      <span class="pill" id="clock">--:--:--</span>
+    </div>
+  </header>
+
+  <main class="grid">
+    <!-- MODE + SAFETY -->
+    <section class="card c-mode" aria-labelledby="h-mode">
+      <div class="card-h"><h2 class="lbl" id="h-mode">Drive mode and safety</h2><span class="vss">Vehicle.DriveMode</span></div>
+      <div class="offline-banner" id="offBanner">Bridge not reachable on ws://127.0.0.1:8766. Start <b>apps/sdv_command_bridge.py</b>; the dashboard reconnects by itself and no command is sent meanwhile.</div>
+      <div class="seg big live-only" id="modeSeg" role="group" aria-label="Drive mode">
+        <button type="button" data-mode="0" aria-pressed="true">AUTO</button>
+        <button type="button" data-mode="1" class="manual" aria-pressed="false">MANUAL</button>
+      </div>
+      <p class="note" id="modeNote"><b>AUTO</b>: current pipeline (HCP → ECU1 → Webots, lockstep). Manual commands are streamed but ignored by the vehicle.</p>
+      <div class="stack live-only">
+        <button type="button" class="btn danger" id="btnEbrake">Emergency brake</button>
+        <button type="button" class="btn" id="btnRelease">Release throttle, brake, steering</button>
+        <button type="button" class="btn" id="btnAllOff">Body: all off</button>
+      </div>
+      <div class="stats">
+        <div class="stat"><span class="k">Stream</span><b id="stStream">–<small>Hz</small></b></div>
+        <div class="stat"><span class="k">Wheel</span><b id="stRange">±30<small>°</small></b></div>
+        <div class="stat"><span class="k">Gear</span><b id="stGear">N</b></div>
+      </div>
+      <p class="kbd"><i>↑</i> throttle · <i>↓</i> brake · <i>←</i><i>→</i> steer<br><i>Space</i> emergency brake · <i>PgUp</i><i>PgDn</i> shift</p>
+    </section>
+
+    <!-- VEHICLE -->
+    <section class="card c-veh" aria-labelledby="h-veh">
+      <div class="card-h"><h2 class="lbl" id="h-veh">Vehicle body</h2><span class="vss">Click a door or the tailgate to open it</span></div>
+      <div class="stage">
+        <svg id="topSvg" viewBox="0 0 420 520" role="img" aria-label="Interactive top view of the vehicle: click doors and tailgate" preserveAspectRatio="xMidYMid meet">
+          <defs>
+            <linearGradient id="gBeam" gradientUnits="userSpaceOnUse" x1="0" y1="66" x2="0" y2="-44"><stop offset="0" stop-color="#fff1bf" stop-opacity=".55"/><stop offset="1" stop-color="#fff1bf" stop-opacity="0"/></linearGradient>
+            <linearGradient id="gFog" gradientUnits="userSpaceOnUse" x1="0" y1="56" x2="0" y2="-10"><stop offset="0" stop-color="#ffc766" stop-opacity=".42"/><stop offset="1" stop-color="#ffc766" stop-opacity="0"/></linearGradient>
+            <linearGradient id="gBody" x1="0" x2="1" y1="0" y2="0"><stop offset="0" stop-color="#18212f"/><stop offset=".5" stop-color="#2b3b56"/><stop offset="1" stop-color="#18212f"/></linearGradient>
+            <linearGradient id="gGlass" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#6fd6ff" stop-opacity=".55"/><stop offset="1" stop-color="#2d7fa8" stop-opacity=".32"/></linearGradient>
+            <radialGradient id="gFloor" cx=".5" cy=".5" r=".5"><stop offset="0" stop-color="#4cc9f0" stop-opacity=".14"/><stop offset="1" stop-color="#4cc9f0" stop-opacity="0"/></radialGradient>
+            <clipPath id="clipWs"><path d="M150 128L270 128L262 168L158 168Z"/></clipPath>
+          </defs>
+          <g transform="translate(0,54)">
+            <ellipse cx="210" cy="230" rx="205" ry="235" fill="url(#gFloor)"/>
+            <circle class="t-ring" cx="210" cy="230" r="150"/>
+            <circle class="t-ring" cx="210" cy="230" r="205"/>
+            <path id="beamF" class="beam" d="M170 56 L250 56 L335 -14 L85 -14Z" fill="url(#gFog)"/>
+            <path id="beamL" class="beam" d="M146 66 L188 66 L205 -44 L95 -44Z" fill="url(#gBeam)"/>
+            <path id="beamR" class="beam" d="M232 66 L274 66 L325 -44 L215 -44Z" fill="url(#gBeam)"/>
+
+            <path class="t-body" d="M210 56C252 56 278 74 282 118L286 168C288 200 288 230 286 262L284 330C282 372 256 402 210 404C164 402 138 372 136 330L134 262C132 230 132 200 134 168L138 118C142 74 168 56 210 56Z"/>
+            <path class="t-glass" d="M150 128L270 128L262 168L158 168Z"/>
+            <g clip-path="url(#clipWs)">
+              <g id="bladeL"><line class="blade" x1="0" y1="0" x2="0" y2="-46"/><circle class="blade-pivot" r="3"/></g>
+              <g id="bladeR"><line class="blade" x1="0" y1="0" x2="0" y2="-42"/><circle class="blade-pivot" r="3"/></g>
+            </g>
+            <rect class="t-roof" x="158" y="170" width="104" height="132" rx="16"/>
+            <rect class="t-glass" x="178" y="198" width="64" height="58" rx="10" opacity=".7"/>
+            <path class="t-glass" d="M158 304L262 304L272 338L148 338Z"/>
+            <path id="hoodP" class="t-lid" d="M156 92Q210 70 264 92L268 126L152 126Z"/>
+            <g id="trunkG" class="hit" tabindex="0" role="button" aria-label="Toggle rear tailgate"><path id="trunkP" class="t-lid" d="M150 340L270 340L264 386Q210 402 156 386Z"/></g>
+            <text class="t-id" x="210" y="283" text-anchor="middle">SDV</text>
+
+            <g id="dFL" class="door hit" data-door="fl" tabindex="0" role="button" aria-label="Toggle front left door"><rect class="d-panel" x="133" y="150" width="19" height="84" rx="4"/><rect class="d-win" x="139" y="158" width="10" height="68" rx="2"/><rect id="wFLg" class="d-glass" x="139" y="158" width="10" height="68" rx="2"/><rect id="wFLo" class="d-open" x="139" y="226" width="10" height="0" rx="2"/></g>
+            <g id="dRL" class="door hit" data-door="rl" tabindex="0" role="button" aria-label="Toggle rear left door"><rect class="d-panel" x="133" y="238" width="19" height="78" rx="4"/><rect class="d-win" x="139" y="246" width="10" height="62" rx="2"/><rect id="wRLg" class="d-glass" x="139" y="246" width="10" height="62" rx="2"/><rect id="wRLo" class="d-open" x="139" y="308" width="10" height="0" rx="2"/></g>
+            <g id="dFR" class="door hit" data-door="fr" tabindex="0" role="button" aria-label="Toggle front right door"><rect class="d-panel" x="268" y="150" width="19" height="84" rx="4"/><rect class="d-win" x="271" y="158" width="10" height="68" rx="2"/><rect id="wFRg" class="d-glass" x="271" y="158" width="10" height="68" rx="2"/><rect id="wFRo" class="d-open" x="271" y="226" width="10" height="0" rx="2"/></g>
+            <g id="dRR" class="door hit" data-door="rr" tabindex="0" role="button" aria-label="Toggle rear right door"><rect class="d-panel" x="268" y="238" width="19" height="78" rx="4"/><rect class="d-win" x="271" y="246" width="10" height="62" rx="2"/><rect id="wRRg" class="d-glass" x="271" y="246" width="10" height="62" rx="2"/><rect id="wRRo" class="d-open" x="271" y="308" width="10" height="0" rx="2"/></g>
+            <text class="t-tag" x="106" y="196" text-anchor="end">FL</text><text class="t-tag" x="106" y="280" text-anchor="end">RL</text>
+            <text class="t-tag" x="314" y="196">FR</text><text class="t-tag" x="314" y="280">RR</text>
+
+            <path id="lampL" class="lamp" d="M143 80C146 68 158 62 174 62L168 73C160 75 150 77 143 80Z"/>
+            <path id="lampR" class="lamp" d="M277 80C274 68 262 62 246 62L252 73C260 75 270 77 277 80Z"/>
+            <rect id="fogL" class="fogl" x="176" y="50" width="14" height="6" rx="3"/>
+            <rect id="fogR" class="fogl" x="230" y="50" width="14" height="6" rx="3"/>
+            <path id="tailL" class="tail" d="M146 392C152 398 164 402 178 403L174 393C164 393 154 391 146 386Z"/>
+            <path id="tailR" class="tail" d="M274 392C268 398 256 402 242 403L246 393C256 393 266 391 274 386Z"/>
+            <circle id="indLF" class="ind" cx="140" cy="94" r="5"/><circle id="indRF" class="ind" cx="280" cy="94" r="5"/>
+            <circle id="indLR" class="ind" cx="142" cy="378" r="5"/><circle id="indRR" class="ind" cx="278" cy="378" r="5"/>
+
+            <g id="whFL" transform="translate(120,112)"><g class="steer"><rect class="tire" x="-11" y="-27" width="22" height="54" rx="6"/><path class="tread" d="M-6 -20h12M-6 -10h12M-6 0h12M-6 10h12M-6 20h12"/></g></g>
+            <g id="whFR" transform="translate(300,112)"><g class="steer"><rect class="tire" x="-11" y="-27" width="22" height="54" rx="6"/><path class="tread" d="M-6 -20h12M-6 -10h12M-6 0h12M-6 10h12M-6 20h12"/></g></g>
+            <g transform="translate(120,334)"><rect class="tire" x="-11" y="-27" width="22" height="54" rx="6"/><path class="tread" d="M-6 -20h12M-6 -10h12M-6 0h12M-6 10h12M-6 20h12"/></g>
+            <g transform="translate(300,334)"><rect class="tire" x="-11" y="-27" width="22" height="54" rx="6"/><path class="tread" d="M-6 -20h12M-6 -10h12M-6 0h12M-6 10h12M-6 20h12"/></g>
+          </g>
+        </svg>
+        <span class="hint">Top view · commanded state, not measured</span>
+      </div>
+      <div class="chips" id="chips"></div>
+    </section>
+
+    <!-- LIGHTS + SIGNALS -->
+    <section class="card c-lights live-only" aria-labelledby="h-lights">
+      <div class="card-h"><h2 class="lbl" id="h-lights">Lights and wipers</h2><span class="vss">Vehicle.Body.Lights · Windshield</span></div>
+      <div class="tiles" id="lightTiles"></div>
+      <div>
+        <h3 class="lbl" style="margin-bottom:8px">Turn signal stalk</h3>
+        <div class="stalk" id="stalk">
+          <button type="button" data-side="left" aria-pressed="false"><svg viewBox="0 0 28 18"><path d="M12 3 4 9l8 6M4 9h20"/></svg>LEFT</button>
+          <button type="button" data-side="off" class="off" aria-pressed="true"><svg viewBox="0 0 28 18"><circle cx="14" cy="9" r="3"/></svg>OFF</button>
+          <button type="button" data-side="right" aria-pressed="false"><svg viewBox="0 0 28 18"><path d="M16 3l8 6-8 6M24 9H4"/></svg>RIGHT</button>
+        </div>
+      </div>
+      <div>
+        <h3 class="lbl" style="margin-bottom:4px">Wiper dial</h3>
+        <svg id="dialSvg" class="dial" viewBox="0 0 240 150" role="group" aria-label="Wiper mode dial"></svg>
+      </div>
+    </section>
+
+    <!-- STEERING WHEEL -->
+    <section class="card c-wheel" aria-labelledby="h-wheel">
+      <div class="card-h"><h2 class="lbl" id="h-wheel">Steering wheel</h2><span class="vss">Chassis.SteeringWheel.Angle</span></div>
+      <div class="cockpit-body live-only">
+        <div class="auto-banner">AUTO mode: manual inputs are streamed but not applied.</div>
+        <svg id="wheelSvg" class="wheel" viewBox="-10 -10 320 320" tabindex="0" role="slider" aria-label="Steering wheel angle" aria-valuemin="-30" aria-valuemax="30" aria-valuenow="0">
+          <defs>
+            <linearGradient id="gLeather" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#2d3648"/><stop offset=".5" stop-color="#111722"/><stop offset="1" stop-color="#262f3f"/></linearGradient>
+            <linearGradient id="gSpoke" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#3d4a60"/><stop offset="1" stop-color="#18202e"/></linearGradient>
+            <radialGradient id="gHub" cx=".4" cy=".32" r=".85"><stop offset="0" stop-color="#4a5a75"/><stop offset="1" stop-color="#131a26"/></radialGradient>
+          </defs>
+          <g id="wTicks"></g>
+          <path d="M143 -9L157 -9L150 3Z" fill="#4cc9f0"/>
+          <g id="wheelRot">
+            <path d="M40 138Q86 132 122 124L122 176Q86 168 40 162Z" fill="url(#gSpoke)" stroke="#4a5a75" stroke-width="1"/>
+            <path d="M260 138Q214 132 178 124L178 176Q214 168 260 162Z" fill="url(#gSpoke)" stroke="#4a5a75" stroke-width="1"/>
+            <path d="M132 178L168 178L174 250Q150 258 126 250Z" fill="url(#gSpoke)" stroke="#4a5a75" stroke-width="1"/>
+            <circle cx="150" cy="150" r="40" fill="url(#gHub)" stroke="#55657f" stroke-width="1.4"/>
+            <circle cx="150" cy="150" r="29" fill="none" stroke="#2b3850" stroke-width="1.4"/>
+            <text x="150" y="156" text-anchor="middle" font-family="Saira Condensed, sans-serif" font-weight="700" font-size="17" letter-spacing="3" fill="#8896ab">SDV</text>
+            <circle cx="150" cy="150" r="118" fill="none" stroke="#05070b" stroke-width="30" opacity=".55" transform="translate(0,4)"/>
+            <circle cx="150" cy="150" r="118" fill="none" stroke="url(#gLeather)" stroke-width="26"/>
+            <circle cx="150" cy="150" r="131" fill="none" stroke="#3c4e6c" stroke-width="1"/>
+            <circle cx="150" cy="150" r="105" fill="none" stroke="#070a10" stroke-width="1.2"/>
+            <circle cx="150" cy="150" r="118" fill="none" stroke="#7a8aa4" stroke-width="1" stroke-dasharray="2 5" opacity=".45"/>
+            <path d="M43.1 199.9A118 118 0 0 1 43.1 100.1" fill="none" stroke="#06090e" stroke-width="28"/>
+            <path d="M43.1 199.9A118 118 0 0 1 43.1 100.1" fill="none" stroke="#2f3a4e" stroke-width="28" stroke-dasharray="1.6 4.4"/>
+            <path d="M256.9 100.1A118 118 0 0 1 256.9 199.9" fill="none" stroke="#06090e" stroke-width="28"/>
+            <path d="M256.9 100.1A118 118 0 0 1 256.9 199.9" fill="none" stroke="#2f3a4e" stroke-width="28" stroke-dasharray="1.6 4.4"/>
+            <rect x="145" y="20" width="10" height="24" rx="3" fill="#4cc9f0"/>
+          </g>
+        </svg>
+        <div class="readout"><span id="wAngle">+0.0</span><small>DEG</small></div>
+        <div class="row">
+          <label class="sw"><input type="checkbox" id="swCenter" checked>Self-centering</label>
+          <label class="sw">Lock to lock <select id="selRange" aria-label="Steering range"><option value="30" selected>±30°</option><option value="90">±90°</option><option value="180">±180°</option></select></label>
+          <button type="button" class="btn sm" id="btnCenter">Center</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- PEDALS -->
+    <section class="card c-pedals" aria-labelledby="h-ped">
+      <div class="card-h"><h2 class="lbl" id="h-ped">Pedals</h2><span class="vss">Accelerator · Brake .PedalPosition</span></div>
+      <div class="cockpit-body live-only">
+        <div class="auto-banner">AUTO mode: manual inputs are streamed but not applied.</div>
+        <div class="pedal-pair">
+          <div class="pedal">
+            <svg id="pedBrk" viewBox="0 0 120 230" aria-label="Brake pedal">
+              <defs>
+                <linearGradient id="gPad" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#5b6b86"/><stop offset=".5" stop-color="#2a3447"/><stop offset="1" stop-color="#445268"/></linearGradient>
+              </defs>
+              <rect x="4" y="6" width="112" height="218" rx="14" fill="#0d131c" stroke="#212a39"/>
+              <rect x="12" y="16" width="7" height="198" rx="3.5" fill="#151c28"/>
+              <rect id="brkMeter" x="12" y="214" width="7" height="0" rx="3.5" fill="#ff4a52"/>
+              <rect x="54" y="12" width="14" height="38" rx="3" fill="#232c3d" stroke="#3c4a63"/>
+              <circle cx="61" cy="22" r="5" fill="#0a0e15" stroke="#55657f"/>
+              <g id="brkPad">
+                <rect x="26" y="50" width="82" height="118" rx="12" fill="url(#gPad)" stroke="#6b7c97" stroke-width="1.4"/>
+                <g fill="#080c13"><rect x="34" y="64" width="66" height="6" rx="3"/><rect x="34" y="80" width="66" height="6" rx="3"/><rect x="34" y="96" width="66" height="6" rx="3"/><rect x="34" y="112" width="66" height="6" rx="3"/><rect x="34" y="128" width="66" height="6" rx="3"/><rect x="34" y="144" width="66" height="6" rx="3"/></g>
+                <rect id="brkGlow" x="26" y="50" width="82" height="118" rx="12" fill="#ff4a52" opacity="0"/>
+              </g>
+              <text x="67" y="200" text-anchor="middle" fill="#566174" font-family="IBM Plex Mono, monospace" font-size="11" letter-spacing="2">BRAKE</text>
+            </svg>
+            <output id="oBrk">100%</output>
+            <button type="button" class="btn sm" id="btnHold" aria-pressed="true" style="--st:var(--crit)">Hold at 100%</button>
+          </div>
+          <div class="pedal">
+            <svg id="pedThr" viewBox="0 0 120 230" aria-label="Accelerator pedal">
+              <rect x="4" y="6" width="112" height="218" rx="14" fill="#0d131c" stroke="#212a39"/>
+              <rect x="12" y="16" width="7" height="198" rx="3.5" fill="#151c28"/>
+              <rect id="thrMeter" x="12" y="214" width="7" height="0" rx="3.5" fill="#4cc9f0"/>
+              <rect x="34" y="174" width="60" height="16" rx="5" fill="#232c3d" stroke="#3c4a63"/>
+              <circle cx="46" cy="182" r="4" fill="#0a0e15" stroke="#55657f"/><circle cx="82" cy="182" r="4" fill="#0a0e15" stroke="#55657f"/>
+              <g id="thrPad">
+                <rect x="40" y="22" width="48" height="152" rx="10" fill="url(#gPad)" stroke="#6b7c97" stroke-width="1.4"/>
+                <g fill="#080c13"><rect x="47" y="34" width="34" height="5" rx="2.5"/><rect x="47" y="48" width="34" height="5" rx="2.5"/><rect x="47" y="62" width="34" height="5" rx="2.5"/><rect x="47" y="76" width="34" height="5" rx="2.5"/><rect x="47" y="90" width="34" height="5" rx="2.5"/><rect x="47" y="104" width="34" height="5" rx="2.5"/><rect x="47" y="118" width="34" height="5" rx="2.5"/><rect x="47" y="132" width="34" height="5" rx="2.5"/><rect x="47" y="146" width="34" height="5" rx="2.5"/></g>
+                <rect id="thrGlow" x="40" y="22" width="48" height="152" rx="10" fill="#4cc9f0" opacity="0"/>
+              </g>
+              <text x="64" y="212" text-anchor="middle" fill="#566174" font-family="IBM Plex Mono, monospace" font-size="11" letter-spacing="2">THROTTLE</text>
+            </svg>
+            <output id="oThr">0%</output>
+            <span class="cap">Springs back on release</span>
+          </div>
+        </div>
+        <p class="note" style="text-align:center">Press the pad: higher = light, lower = hard.</p>
+      </div>
+    </section>
+
+    <!-- GEARBOX -->
+    <section class="card c-gear" aria-labelledby="h-gear">
+      <div class="card-h"><h2 class="lbl" id="h-gear">Gearbox</h2><span class="vss">Transmission.SelectedGear</span></div>
+      <div class="cockpit-body live-only">
+        <div class="auto-banner">AUTO mode: manual inputs are streamed but not applied.</div>
+        <div class="gear-wrap">
+          <svg id="gearSvg" viewBox="0 0 200 310" aria-label="Gear shifter gate" role="slider" tabindex="0">
+            <defs>
+              <radialGradient id="gKnob" cx=".38" cy=".3" r=".85"><stop offset="0" stop-color="#7a8aa6"/><stop offset=".55" stop-color="#2b3850"/><stop offset="1" stop-color="#0f1520"/></radialGradient>
+            </defs>
+            <rect x="60" y="12" width="40" height="286" rx="20" fill="#070a10" stroke="#2f3b50" stroke-width="1.5"/>
+            <rect x="68" y="20" width="24" height="270" rx="12" fill="#0b1019"/>
+            <g id="gearMarks"></g>
+            <g id="gearKnob" transform="translate(80,160)">
+              <ellipse cx="3" cy="5" rx="25" ry="22" fill="#000" opacity=".45"/>
+              <circle r="24" fill="url(#gKnob)" stroke="#6b7c97" stroke-width="1.4"/>
+              <circle r="17" fill="none" stroke="#0a0e15" stroke-width="1"/>
+              <text id="gearKnobTxt" y="6" text-anchor="middle" font-family="Saira Condensed, sans-serif" font-weight="700" font-size="19" fill="#e3e9f4">N</text>
+            </g>
+          </svg>
+          <div class="gear-side">
+            <div class="gear-big" id="gearBig">N</div>
+            <button type="button" class="btn sm" id="gearUp" aria-label="Shift up (toward 6)">▼ Higher</button>
+            <button type="button" class="btn sm" id="gearDn" aria-label="Shift down (toward R)">▲ Lower</button>
+            <button type="button" class="btn sm" id="gearN">Neutral</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- WINDOWS -->
+    <section class="card c-win live-only" aria-labelledby="h-win">
+      <div class="card-h"><h2 class="lbl" id="h-win">Windows</h2><span class="vss">Cabin.Door.Row[1-2].*.Window.Position</span></div>
+      <div class="open-list" id="winList"></div>
+      <div class="row" style="justify-content:flex-start">
+        <button type="button" class="btn sm" id="winAllOpen">Open all</button>
+        <button type="button" class="btn sm" id="winAllClose">Close all</button>
+        <span class="note">% open, in 25% steps.</span>
+      </div>
+    </section>
+
+    <!-- DOORS -->
+    <section class="card c-doors live-only" aria-labelledby="h-doors">
+      <div class="card-h"><h2 class="lbl" id="h-doors">Doors and tailgate</h2><span class="vss">Door.IsOpen · Trunk.Rear</span></div>
+      <div class="open-list" id="doorList"></div>
+    </section>
+
+    <!-- LOG -->
+    <section class="card c-log" aria-labelledby="h-log">
+      <div class="card-h"><h2 class="lbl" id="h-log">Command log</h2><span class="vss">bridge acknowledgements</span></div>
+      <div class="frame" id="frame">T 0% · B 100% · S +0.0° · G N · AUTO</div>
+      <ul class="list" id="logList"></ul>
+    </section>
+  </main>
+
+  <p class="foot"><b>Command dashboard.</b> Every control sends a command through the WebSocket bridge <b>apps/sdv_command_bridge.py</b> (ws://127.0.0.1:8766), which calls the HCP KUKSA val.v2 <b>Actuate</b>. Drive values are streamed at a fixed rate; closing this page stops the stream and the vehicle watchdog brakes.</p>
+</div>
+
+<script>
+(() => {
+'use strict';
+const $ = (s, r = document) => r.querySelector(s);
+const $id = id => document.getElementById(id);
+const NS = 'http://www.w3.org/2000/svg';
+const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
+const rad = d => d * Math.PI / 180;
+const setText = (n, t) => { if (n && n.textContent !== t) n.textContent = t; };
+function el(tag, attrs, parent) {
+  const e = document.createElementNS(NS, tag);
+  for (const k in attrs) e.setAttribute(k, attrs[k]);
+  if (parent) parent.appendChild(e);
+  return e;
+}
+const pol = (cx, cy, r, a) => [cx + r * Math.sin(rad(a)), cy - r * Math.cos(rad(a))];
+
+/* ===== state (what the two Tkinter apps kept in their widgets) ===== */
+const DN = ['fl', 'fr', 'rl', 'rr'];
+const DL = { fl: 'Front left', fr: 'Front right', rl: 'Rear left', rr: 'Rear right' };
+const WIPERS = ['OFF', 'SLOW', 'MEDIUM', 'FAST'];
+const GEARS = [-1, 0, 1, 2, 3, 4, 5, 6];
+const gl = g => g === -1 ? 'R' : g === 0 ? 'N' : String(g);
+const S = {
+  mode: 0, throttle: 0, brake: 100, steer: 0, gear: 0, hold: true,
+  dipped: false, antifog: false, hazard: false, indicator: 'off', wiper: 0,
+  doors: { fl: false, fr: false, rl: false, rr: false },
+  windows: { fl: 0, fr: 0, rl: 0, rr: 0 }, dumper: false
+};
+let linked = false, streamHz = 12;
+let range = 30;               // lock-to-lock command range (deg), 30 = same as drive_app.py
+const VIS_MAX = 150;          // visual wheel rotation at full lock
+let wheelVis = 0;             // visual rotation, deg
+const drag = { steer: false, throttle: false, brake: false, gear: false };
+const keys = new Set();
+
+/* ===== bridge link ===== */
+let sock = null;
+function send(obj) {
+  if (sock && sock.readyState === 1) { sock.send(JSON.stringify(obj)); return true; }
+  return false;
+}
+function setLinked(v) {
+  linked = v;
+  document.body.classList.toggle('offline', !v);
+  const p = $id('pillBridge');
+  p.className = 'pill tinted ' + (v ? 'st-ok' : 'st-crit');
+  setText(p.lastElementChild, v ? 'Bridge live' : 'Bridge offline');
+  if (!v) { const h = $id('pillHcp'); h.className = 'pill tinted st-warn'; setText(h.lastElementChild, 'HCP n/a'); setText($id('stStream').firstChild, '–'); }
+}
+function applyState(st, full) {
+  const d = st.drive || {}, b = st.body || {};
+  if (d.mode != null) S.mode = d.mode;
+  if (d.gear != null) S.gear = clamp(d.gear, -1, 8);
+  ['dipped', 'antifog', 'hazard', 'dumper'].forEach(k => { if (b[k] != null) S[k] = !!b[k]; });
+  if (b.indicator) S.indicator = b.indicator;
+  if (b.wiper != null) S.wiper = b.wiper;
+  DN.forEach(n => {
+    if (b.doors && b.doors[n] != null) S.doors[n] = !!b.doors[n];
+    if (b.windows && b.windows[n] != null) S.windows[n] = b.windows[n];
+  });
+  if (full) {
+    S.throttle = d.throttle || 0; S.brake = d.brake || 0; S.steer = d.steer || 0;
+    S.hold = S.brake >= 100;
+    wheelVis = clamp(S.steer / range * VIS_MAX, -VIS_MAX, VIS_MAX);
+  }
+  render();
+}
+function onMessage(m) {
+  if (m.hello) { streamHz = m.hello.stream_hz || 12; setText($id('stStream').firstChild, String(streamHz)); }
+  if (m.state) applyState(m.state, !!m.sync);
+  if (m.hcp) {
+    const h = $id('pillHcp'), ok = !!m.hcp.connected;
+    h.className = 'pill tinted ' + (ok ? 'st-ok' : 'st-crit');
+    setText(h.lastElementChild, ok ? 'HCP · ' + (m.hcp.info || m.hcp.target) : 'HCP unreachable');
+  }
+  if (m.ack) logAck(m.ack);
+}
+function connect() {
+  const s = new WebSocket('ws://127.0.0.1:8766');
+  sock = s;
+  s.onopen = () => { setLinked(true); send({ cmd: 'sync' }); };
+  s.onmessage = e => { try { onMessage(JSON.parse(e.data)); } catch (_) {} };
+  s.onclose = () => { setLinked(false); setTimeout(connect, 2000); };
+  s.onerror = () => { try { s.close(); } catch (_) {} };
+}
+
+/* ===== command log ===== */
+const logItems = [];
+function logAck(a) {
+  logItems.unshift({ t: a.ts || new Date().toTimeString().slice(0, 8), msg: a.label + (a.ok ? '' : ' — ' + a.error), sev: a.ok ? 'ok' : 'crit' });
+  if (logItems.length > 7) logItems.pop();
+  const ul = $id('logList'); ul.innerHTML = '';
+  logItems.forEach(x => {
+    const li = document.createElement('li'); li.className = 'st-' + x.sev;
+    li.innerHTML = '<i class="dot"></i><span class="m"></span><time></time>';
+    li.querySelector('.m').textContent = x.msg; li.querySelector('time').textContent = x.t; ul.appendChild(li);
+  });
+}
+$id('logList').innerHTML = '<li class="empty"><span class="m">Commands appear here once acknowledged by the HCP</span></li>';
+
+/* ===== discrete commands (sent once, on change) ===== */
+function cmd(msg, apply) { if (!linked) return; apply(); render(); send(msg); }
+const setBool = (k, v) => cmd({ cmd: k, value: v }, () => { S[k] = v; });
+const setIndicator = v => cmd({ cmd: 'indicator', value: v }, () => { S.indicator = v; });
+const setWiper = v => cmd({ cmd: 'wiper', value: v }, () => { S.wiper = v; });
+const setDoor = (n, v) => cmd({ cmd: 'door', name: n, value: v }, () => { S.doors[n] = v; });
+const setWindow = (n, v) => cmd({ cmd: 'window', name: n, value: v }, () => { S.windows[n] = v; });
+const setMode = v => cmd({ cmd: 'mode', value: v }, () => { S.mode = v; });
+const setGear = g => { g = clamp(g, -1, 6); if (g === S.gear) return; cmd({ cmd: 'gear', value: g }, () => { S.gear = g; }); };
+
+/* ===== drive: analog values, throttled (the bridge streams them at ~12 Hz) ===== */
+let dirty = false, commitNext = false;
+function markDrive(commit) { dirty = true; if (commit) commitNext = true; }
+setInterval(() => {
+  if (!dirty || !linked) return;
+  send({ cmd: 'drive', throttle: Math.round(S.throttle), brake: Math.round(S.brake), steer: Math.round(S.steer * 10) / 10, commit: commitNext });
+  dirty = false; commitNext = false;
+}, 50);
+function steerFromVis() { S.steer = clamp(wheelVis / VIS_MAX * range, -range, range); }
+
+/* ===== top view bindings ===== */
+const TOP = {
+  hinge: { fl: [134, 150, 1], rl: [134, 238, 1], fr: [286, 150, -1], rr: [286, 238, -1] },
+  win: { fl: [158, 68], fr: [158, 68], rl: [246, 62], rr: [246, 62] }
+};
+const E = { door: {}, win: {}, steer: 0, wphase: 0 };
+DN.forEach(n => { E.door[n] = 0; E.win[n] = 0; });
+DN.forEach(n => {
+  const g = $id('d' + n.toUpperCase());
+  const act = () => setDoor(n, !S.doors[n]);
+  g.addEventListener('click', act);
+  g.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); act(); } });
+});
+{
+  const g = $id('trunkG'), act = () => setBool('dumper', !S.dumper);
+  g.addEventListener('click', act);
+  g.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); act(); } });
+}
+function applyTop(dt, now) {
+  DN.forEach(n => {
+    const N = n.toUpperCase(), h = TOP.hinge[n], w = TOP.win[n];
+    E.door[n] += ((S.doors[n] ? 1 : 0) - E.door[n]) * Math.min(1, dt * 7);
+    E.win[n] += (S.windows[n] / 100 - E.win[n]) * Math.min(1, dt * 6);
+    const a = E.door[n] * 58;
+    $id('d' + N).setAttribute('transform', a < 0.4 ? '' : 'rotate(' + (h[2] * a).toFixed(1) + ' ' + h[0] + ' ' + h[1] + ')');
+    $id('d' + N).classList.toggle('open', S.doors[n]);
+    const o = clamp(E.win[n], 0, 1);
+    $id('w' + N + 'g').setAttribute('height', (w[1] * (1 - o)).toFixed(1));
+    const ov = $id('w' + N + 'o');
+    ov.setAttribute('y', (w[0] + w[1] * (1 - o)).toFixed(1)); ov.setAttribute('height', (w[1] * o).toFixed(1));
+  });
+  const tgt = clamp(S.steer / range * 22, -22, 22);
+  E.steer += (tgt - E.steer) * Math.min(1, dt * 8);
+  ['whFL', 'whFR'].forEach(i => $id(i).firstElementChild.setAttribute('transform', 'rotate(' + E.steer.toFixed(1) + ')'));
+  $id('trunkP').classList.toggle('open', S.dumper);
+  const blink = (now % 700) < 350;
+  const L = S.indicator === 'left' || S.hazard, R = S.indicator === 'right' || S.hazard;
+  ['indLF', 'indLR'].forEach(i => $id(i).classList.toggle('on', L && blink));
+  ['indRF', 'indRR'].forEach(i => $id(i).classList.toggle('on', R && blink));
+  ['lampL', 'lampR', 'beamL', 'beamR'].forEach(i => $id(i).classList.toggle('on', S.dipped));
+  ['fogL', 'fogR', 'beamF'].forEach(i => $id(i).classList.toggle('on', S.antifog));
+  ['tailL', 'tailR'].forEach(i => { $id(i).classList.toggle('on', S.dipped); $id(i).classList.toggle('brake', S.brake > 8); });
+  // wipers: sweep at a rate set by the selected mode, park at rest when OFF
+  const rate = [0, 0.5, 0.9, 1.5][S.wiper];
+  if (rate > 0) E.wphase += dt * rate;
+  else { const f = E.wphase % 1; if (f > 0.02 && f < 0.98) E.wphase += dt * 1.2; else E.wphase = 0; }
+  const ang = 80 - 92 * (0.5 - 0.5 * Math.cos(2 * Math.PI * E.wphase));
+  $id('bladeL').setAttribute('transform', 'translate(186,166) rotate(' + ang.toFixed(1) + ')');
+  $id('bladeR').setAttribute('transform', 'translate(236,166) rotate(' + ang.toFixed(1) + ')');
+}
+
+/* ===== steering wheel ===== */
+{
+  const t = $id('wTicks');
+  for (let v = -150; v <= 150; v += 30) {
+    if (v === 0) continue;
+    const a = pol(150, 150, 146, v), b = pol(150, 150, v % 150 === 0 ? 156 : 152, v);
+    el('line', { x1: a[0], y1: a[1], x2: b[0], y2: b[1], stroke: v % 150 === 0 ? '#8896ab' : '#566174', 'stroke-width': v % 150 === 0 ? 2 : 1.4 }, t);
+  }
+  const svg = $id('wheelSvg');
+  let lastA = 0;
+  const angleAt = e => {
+    const r = svg.getBoundingClientRect();
+    return Math.atan2(e.clientX - (r.left + r.width / 2), -(e.clientY - (r.top + r.height / 2))) * 180 / Math.PI;
+  };
+  svg.addEventListener('pointerdown', e => {
+    if (!linked) return;
+    drag.steer = true; svg.classList.add('grab'); svg.setPointerCapture(e.pointerId); lastA = angleAt(e); e.preventDefault();
+  });
+  svg.addEventListener('pointermove', e => {
+    if (!drag.steer) return;
+    const a = angleAt(e); let d = a - lastA;
+    if (d > 180) d -= 360; if (d < -180) d += 360;
+    lastA = a;
+    wheelVis = clamp(wheelVis + d, -VIS_MAX, VIS_MAX);
+    steerFromVis(); markDrive(false);
+  });
+  const end = () => { if (!drag.steer) return; drag.steer = false; svg.classList.remove('grab'); steerFromVis(); markDrive(true); };
+  svg.addEventListener('pointerup', end); svg.addEventListener('pointercancel', end);
+  $id('selRange').addEventListener('change', e => { range = +e.target.value; steerFromVis(); markDrive(true); render(); });
+  $id('btnCenter').addEventListener('click', () => { if (!linked) return; wheelVis = 0; S.steer = 0; markDrive(true); });
+}
+function steerStep(dt) {
+  if (drag.steer) return;
+  let dir = 0;
+  if (keys.has('ArrowLeft')) dir -= 1;
+  if (keys.has('ArrowRight')) dir += 1;
+  if (dir && linked) { wheelVis = clamp(wheelVis + dir * 110 * dt, -VIS_MAX, VIS_MAX); steerFromVis(); markDrive(false); return; }
+  if ($id('swCenter').checked && Math.abs(wheelVis) > 0) {
+    const v = wheelVis * Math.exp(-dt * 5.5);
+    wheelVis = Math.abs(v) < 0.15 ? 0 : v;
+    steerFromVis(); markDrive(wheelVis === 0);
+  }
+}
+
+/* ===== pedals ===== */
+const PED = {
+  throttle: { svg: $id('pedThr'), pad: $id('thrPad'), glow: $id('thrGlow'), meter: $id('thrMeter'), out: $id('oThr'), top: 22, h: 152, pivot: 190, k: .22 },
+  brake: { svg: $id('pedBrk'), pad: $id('brkPad'), glow: $id('brkGlow'), meter: $id('brkMeter'), out: $id('oBrk'), top: 50, h: 118, pivot: 38, k: .16 }
+};
+Object.keys(PED).forEach(key => {
+  const P = PED[key], svg = P.svg;
+  const press = e => {
+    const r = svg.getBoundingClientRect(), y = (e.clientY - r.top) / r.height * 230;
+    S[key] = Math.round(clamp((y - P.top) / P.h, 0, 1) * 100); markDrive(false);
+  };
+  svg.addEventListener('pointerdown', e => {
+    if (!linked || (key === 'brake' && S.hold)) return;
+    drag[key] = true; svg.setPointerCapture(e.pointerId); press(e); e.preventDefault();
+  });
+  svg.addEventListener('pointermove', e => { if (drag[key]) press(e); });
+  const end = () => { if (!drag[key]) return; drag[key] = false; markDrive(true); };
+  svg.addEventListener('pointerup', end); svg.addEventListener('pointercancel', end);
+});
+function pedalStep(dt) {
+  ['throttle', 'brake'].forEach(key => {
+    const up = key === 'throttle' ? 'ArrowUp' : 'ArrowDown';
+    if (keys.has(up) && linked && !(key === 'brake' && S.hold)) {
+      drag[key] = 'kb'; S[key] = Math.min(100, S[key] + 220 * dt); markDrive(false); return;
+    }
+    if (drag[key] === 'kb') { drag[key] = false; markDrive(true); }
+    if (drag[key]) return;
+    const tgt = key === 'brake' && S.hold ? 100 : 0;
+    if (S[key] === tgt) return;
+    const step = 420 * dt;
+    S[key] = S[key] > tgt ? Math.max(tgt, S[key] - step) : Math.min(tgt, S[key] + step);
+    markDrive(S[key] === tgt);
+  });
+}
+function applyPedals() {
+  Object.keys(PED).forEach(key => {
+    const P = PED[key], p = clamp(S[key] / 100, 0, 1), s = 1 - P.k * p;
+    P.pad.setAttribute('transform', 'translate(0,' + P.pivot + ') scale(1,' + s.toFixed(3) + ') translate(0,' + (-P.pivot) + ')');
+    P.glow.setAttribute('opacity', (p * 0.4).toFixed(2));
+    const mh = 198 * p; P.meter.setAttribute('height', mh.toFixed(1)); P.meter.setAttribute('y', (214 - mh).toFixed(1));
+    setText(P.out, Math.round(S[key]) + '%');
+  });
+}
+$id('btnHold').addEventListener('click', () => {
+  if (!linked) return;
+  S.hold = !S.hold; if (S.hold) { S.brake = Math.max(S.brake, 0); } markDrive(true); render();
+});
+
+/* ===== gear shifter ===== */
+const GY = i => 36 + i * 34.3;
+const gk = { y: GY(1) };
+{
+  const marks = $id('gearMarks');
+  GEARS.forEach((g, i) => {
+    el('line', { x1: 104, y1: GY(i), x2: 112, y2: GY(i), stroke: '#2f3b50', 'stroke-width': 1.5 }, marks);
+    const t = el('text', { x: 124, y: GY(i), class: 'gl', 'data-g': g }, marks); t.textContent = gl(g);
+    t.addEventListener('click', () => setGear(g));
+  });
+  const svg = $id('gearSvg');
+  let dragging = false;
+  const move = e => {
+    const r = svg.getBoundingClientRect(), y = clamp((e.clientY - r.top) / r.height * 310, GY(0), GY(7));
+    gk.y = y;
+    setGear(GEARS[Math.round((y - 36) / 34.3)]);
+  };
+  svg.addEventListener('pointerdown', e => { if (!linked || e.target.classList.contains('gl')) return; dragging = true; drag.gear = true; svg.setPointerCapture(e.pointerId); move(e); e.preventDefault(); });
+  svg.addEventListener('pointermove', e => { if (dragging) move(e); });
+  const end = () => { dragging = false; drag.gear = false; };
+  svg.addEventListener('pointerup', end); svg.addEventListener('pointercancel', end);
+  svg.addEventListener('keydown', e => { if (e.key === 'ArrowUp') { setGear(S.gear - 1); e.preventDefault(); } if (e.key === 'ArrowDown') { setGear(S.gear + 1); e.preventDefault(); } });
+  $id('gearUp').addEventListener('click', () => setGear(S.gear + 1));
+  $id('gearDn').addEventListener('click', () => setGear(S.gear - 1));
+  $id('gearN').addEventListener('click', () => setGear(0));
+}
+function applyGear(dt) {
+  const gi = clamp(S.gear, -1, 6) + 1, target = GY(gi);
+  if (!drag.gear) gk.y += (target - gk.y) * Math.min(1, dt * 14);
+  $id('gearKnob').setAttribute('transform', 'translate(80,' + gk.y.toFixed(1) + ')');
+}
+
+/* ===== lights, stalk, wiper dial ===== */
+const ICON = {
+  dipped: '<path d="M13 6c4 0 7 2.7 7 6s-3 6-7 6z"/><path d="M9 8.5 3 10.5M9 12.5 3 14.5M9 16.5 3 18.5"/>',
+  antifog: '<path d="M13 6c4 0 7 2.7 7 6s-3 6-7 6z"/><path d="M9 8H3M9 12H3M9 16H3"/><path d="M6 5v14" stroke-dasharray="2 2"/>',
+  hazard: '<path d="M12 4 21 19H3z"/><path d="M12 10l3.5 6h-7z"/>'
+};
+const LT = [{ k: 'dipped', name: 'Low beam', st: 'ok' }, { k: 'antifog', name: 'Fog lights', st: 'warn' }, { k: 'hazard', name: 'Hazard', st: 'crit' }];
+LT.forEach(t => {
+  const b = document.createElement('button');
+  b.type = 'button'; b.className = 'tile st-' + t.st; b.setAttribute('aria-pressed', 'false');
+  b.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true">' + ICON[t.k] + '</svg><span class="t-name">' + t.name + '</span><span class="t-val">OFF</span>';
+  b.addEventListener('click', () => setBool(t.k, !S[t.k]));
+  $id('lightTiles').appendChild(b); t.node = b; t.val = b.querySelector('.t-val');
+});
+document.querySelectorAll('#stalk button').forEach(b => b.addEventListener('click', () => setIndicator(b.dataset.side)));
+
+const dial = $id('dialSvg'), DCX = 120, DCY = 108, DANG = [-62, -21, 21, 62];
+{
+  el('path', { d: 'M' + pol(DCX, DCY, 56, -75).join(' ') + 'A56 56 0 0 1 ' + pol(DCX, DCY, 56, 75).join(' '), fill: 'none', stroke: '#212a39', 'stroke-width': 3, 'stroke-linecap': 'round' }, dial);
+  DANG.forEach((a, i) => {
+    const p = pol(DCX, DCY, 76, a - (i === 0 ? 2 : 0));
+    const lab = el('text', { x: p[0], y: p[1] - 6, class: 'dl', 'data-i': i }, dial); lab.textContent = WIPERS[i];
+    const t1 = pol(DCX, DCY, 54, a), t2 = pol(DCX, DCY, 62, a);
+    el('line', { x1: t1[0], y1: t1[1], x2: t2[0], y2: t2[1], stroke: '#566174', 'stroke-width': 2 }, dial);
+    lab.addEventListener('click', () => setWiper(i));
+  });
+  const defs = el('defs', {}, dial);
+  const rg = el('radialGradient', { id: 'gDial', cx: '.38', cy: '.3', r: '.85' }, defs);
+  el('stop', { offset: 0, 'stop-color': '#5a6b88' }, rg); el('stop', { offset: 1, 'stop-color': '#121926' }, rg);
+  const knob = el('g', { id: 'dialKnob', transform: 'translate(' + DCX + ',' + DCY + ')', style: 'cursor:pointer' }, dial);
+  el('circle', { r: 40, fill: 'url(#gDial)', stroke: '#55657f', 'stroke-width': 1.4 }, knob);
+  el('circle', { r: 35, fill: 'none', stroke: '#0a0e15', 'stroke-width': 4, 'stroke-dasharray': '2 3.5' }, knob);
+  el('circle', { r: 20, fill: '#151c28', stroke: '#2b3850' }, knob);
+  el('rect', { x: -3, y: -36, width: 6, height: 24, rx: 3, fill: '#4cc9f0' }, knob);
+  knob.addEventListener('click', () => setWiper((S.wiper + 1) % 4));
+}
+function applyDial() {
+  const a = DANG[S.wiper];
+  $id('dialKnob').setAttribute('transform', 'translate(' + DCX + ',' + DCY + ') rotate(' + a + ')');
+  dial.querySelectorAll('.dl').forEach(t => t.classList.toggle('on', +t.dataset.i === S.wiper));
+}
+
+/* ===== windows, doors ===== */
+const winList = $id('winList'), winRows = {};
+DN.forEach(n => {
+  const r = document.createElement('div'); r.className = 'win-row';
+  r.innerHTML = '<span class="nm">' + DL[n] + '</span><div class="glass"><i></i></div><div class="seg"></div>';
+  const seg = r.querySelector('.seg');
+  [0, 25, 50, 75, 100].forEach(v => {
+    const b = document.createElement('button'); b.type = 'button'; b.textContent = v; b.dataset.v = v; b.setAttribute('aria-pressed', 'false');
+    b.setAttribute('aria-label', DL[n] + ' window ' + v + '%');
+    b.addEventListener('click', () => setWindow(n, v)); seg.appendChild(b);
+  });
+  winList.appendChild(r); winRows[n] = { glass: r.querySelector('.glass i'), btns: [...seg.children] };
+});
+$id('winAllOpen').addEventListener('click', () => DN.forEach(n => setWindow(n, 100)));
+$id('winAllClose').addEventListener('click', () => DN.forEach(n => setWindow(n, 0)));
+
+const doorList = $id('doorList'), doorBtns = {};
+[...DN, 'dumper'].forEach(n => {
+  const r = document.createElement('div'); r.className = 'open-row';
+  r.innerHTML = '<span class="nm">' + (n === 'dumper' ? 'Tailgate (rear dumper)' : DL[n]) + '</span><button type="button" class="dbtn">Closed</button>';
+  const b = r.querySelector('button');
+  b.addEventListener('click', () => n === 'dumper' ? setBool('dumper', !S.dumper) : setDoor(n, !S.doors[n]));
+  doorList.appendChild(r); doorBtns[n] = b;
+});
+
+/* chips */
+['Doors', 'Windows', 'Tailgate', 'Lights'].forEach(n => {
+  const d = document.createElement('div'); d.id = 'chip' + n; d.className = 'chip st-ok';
+  d.innerHTML = '<span class="k">' + n + '</span><b><i class="dot"></i><span>–</span></b>'; $id('chips').appendChild(d);
+});
+const chip = (n, txt, st) => { const c = $id('chip' + n); c.className = 'chip st-' + st; setText(c.querySelector('b span'), txt); };
+
+/* mode buttons + actions */
+document.querySelectorAll('#modeSeg button').forEach(b => b.addEventListener('click', () => setMode(+b.dataset.mode)));
+$id('btnEbrake').addEventListener('click', () => {
+  if (!linked) return;
+  S.throttle = 0; S.brake = 100; S.hold = true; dirty = false; send({ cmd: 'emergency_brake' }); render();
+});
+$id('btnRelease').addEventListener('click', () => {
+  if (!linked) return;
+  S.throttle = 0; S.brake = 0; S.steer = 0; wheelVis = 0; S.hold = false; dirty = false; send({ cmd: 'release_all' }); render();
+});
+$id('btnAllOff').addEventListener('click', () => cmd({ cmd: 'all_off' }, () => {
+  S.dipped = S.antifog = S.hazard = S.dumper = false; S.indicator = 'off'; S.wiper = 0;
+  DN.forEach(n => { S.doors[n] = false; S.windows[n] = 0; });
+}));
+
+/* ===== keyboard ===== */
+addEventListener('keydown', e => {
+  if (e.target.closest && e.target.closest('select, input')) return;
+  if (e.key === ' ' && !(e.target.closest && e.target.closest('button, [role=button]'))) { e.preventDefault(); $id('btnEbrake').click(); return; }
+  if (e.key === 'PageUp') { setGear(S.gear + 1); e.preventDefault(); return; }
+  if (e.key === 'PageDown') { setGear(S.gear - 1); e.preventDefault(); return; }
+  if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.key) && !(e.target.getAttribute && e.target.getAttribute('role') === 'slider' && e.target.id === 'gearSvg')) { keys.add(e.key); e.preventDefault(); }
+});
+addEventListener('keyup', e => keys.delete(e.key));
+addEventListener('blur', () => keys.clear());
+
+/* ===== slow render: text, classes, state-driven widgets ===== */
+function render() {
+  document.body.classList.toggle('auto', S.mode === 0);
+  const mp = $id('pillMode');
+  mp.className = 'pill tinted ' + (S.mode === 1 ? 'st-warn' : 'st-acc'); setText(mp.lastElementChild, S.mode === 1 ? 'MANUAL' : 'AUTO');
+  document.querySelectorAll('#modeSeg button').forEach(b => b.setAttribute('aria-pressed', String(+b.dataset.mode === S.mode)));
+  $id('modeNote').innerHTML = S.mode === 1 ? '<b>MANUAL</b>: throttle, brake, steering and gear come from this dashboard. If the stream stops, the watchdog brakes the vehicle.'
+    : '<b>AUTO</b>: current pipeline (HCP → ECU1 → Webots, lockstep). Manual commands are streamed but ignored by the vehicle.';
+  LT.forEach(t => { t.node.setAttribute('aria-pressed', String(S[t.k])); setText(t.val, S[t.k] ? 'ON' : 'OFF'); });
+  document.querySelectorAll('#stalk button').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.side === S.indicator)));
+  applyDial();
+  DN.forEach(n => {
+    const o = S.windows[n];
+    winRows[n].glass.style.height = (100 - o) + '%';
+    winRows[n].btns.forEach(b => b.setAttribute('aria-pressed', String(+b.dataset.v === o)));
+    doorBtns[n].classList.toggle('open', S.doors[n]); setText(doorBtns[n], S.doors[n] ? 'Open' : 'Closed');
+  });
+  doorBtns.dumper.classList.toggle('open', S.dumper); setText(doorBtns.dumper, S.dumper ? 'Open' : 'Closed');
+  const nd = DN.filter(n => S.doors[n]).length, nw = DN.filter(n => S.windows[n] > 0).length;
+  chip('Doors', nd ? nd + ' open' : 'All closed', nd ? 'warn' : 'ok');
+  chip('Windows', nw ? nw + ' open' : 'All closed', nw ? 'warn' : 'ok');
+  chip('Tailgate', S.dumper ? 'Open' : 'Closed', S.dumper ? 'warn' : 'ok');
+  const ln = [S.dipped && 'Low beam', S.antifog && 'Fog', S.hazard && 'Hazard', S.indicator !== 'off' && S.indicator].filter(Boolean);
+  chip('Lights', ln.length ? ln.join(' · ') : 'Off', S.hazard ? 'crit' : ln.length ? 'acc' : 'ok');
+  const hb = $id('btnHold'); hb.setAttribute('aria-pressed', String(S.hold));
+  setText(hb, S.hold ? 'Hold at 100%' : 'Hold released');
+  setText($id('stRange').firstChild, '±' + range);
+  setText($id('stGear').firstChild, gl(S.gear)); setText($id('gearBig'), gl(S.gear)); setText($id('gearKnobTxt'), gl(S.gear));
+  document.querySelectorAll('.gl').forEach(t => t.classList.toggle('on', +t.dataset.g === S.gear));
+  $id('wheelSvg').setAttribute('aria-valuemin', String(-range)); $id('wheelSvg').setAttribute('aria-valuemax', String(range));
+}
+function renderText() {
+  setText($id('wAngle'), (S.steer >= 0 ? '+' : '') + S.steer.toFixed(1));
+  $id('wheelSvg').setAttribute('aria-valuenow', S.steer.toFixed(1));
+  setText($id('frame'), 'T ' + Math.round(S.throttle) + '% · B ' + Math.round(S.brake) + '% · S ' + (S.steer >= 0 ? '+' : '') + S.steer.toFixed(1) + '° · G ' + gl(S.gear) + ' · ' + (S.mode ? 'MANUAL' : 'AUTO'));
+}
+
+/* ===== main loop ===== */
+setInterval(() => setText($id('clock'), new Date().toTimeString().slice(0, 8)), 1000);
+setText($id('clock'), new Date().toTimeString().slice(0, 8));
+let last = performance.now(), tText = 0;
+function frame(now) {
+  const dt = Math.min(0.1, (now - last) / 1000); last = now;
+  steerStep(dt); pedalStep(dt);
+  $id('wheelRot').setAttribute('transform', 'rotate(' + wheelVis.toFixed(2) + ' 150 150)');
+  applyPedals(); applyGear(dt); applyTop(dt, now);
+  tText += dt; if (tText > 0.1) { tText = 0; renderText(); }
+  requestAnimationFrame(frame);
+}
+render(); renderText();
+requestAnimationFrame(frame);
+connect();
+})();
+</script>
+</body>
+</html>

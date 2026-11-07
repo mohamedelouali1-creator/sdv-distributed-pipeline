@@ -14,11 +14,22 @@
  *   ECU 1 -> controller: 6010   controller -> ECU 1: 6011
  *
  * Decision making lives in the Decision Maker, command validation in ECU 1.
+ *
+ * Drive mode:
+ *   DRIVE_MODE env var selects the driving pipeline:
+ *     0 = AUTO   : pipeline actuel (lockstep + SdvCommand via SDV_CMD_MAGIC)
+ *     1 = MANUAL : commandes manuelles (SdvManualCommand via SDV_MANUAL_CMD_MAGIC)
+ *   En MANUAL, le lockstep est desactive : la derniere commande manuelle est
+ *   appliquee avec un watchdog temps reel (COMMAND_TIMEOUT), frein a fond sinon.
+ *   Le champ `mode` de SdvManualCommand permet aussi de basculer AUTO/MANUAL
+ *   dynamiquement sans relancer Webots (utile pour l'app Drive).
  */
 
 #include <webots/camera.h>
 #include <webots/device.h>
 #include <webots/lidar.h>
+#include <webots/motor.h>
+#include <webots/position_sensor.h>
 #include <webots/robot.h>
 #include <webots/supervisor.h>
 #include <webots/vehicle/car.h>
@@ -40,9 +51,14 @@ enum { X, Y, Z };
 #define TIME_STEP 50
 #define COMMAND_TIMEOUT 0.5
 #define CAMERA_JPEG_QUALITY 85
+#define DRIVE_MODE_AUTO 0
+#define DRIVE_MODE_MANUAL 1
 
 static int camera_jpeg_quality = CAMERA_JPEG_QUALITY;
 static bool camera_jpeg_enabled = true;
+/* DRIVE_MODE runtime state: 0=AUTO, 1=MANUAL (env DRIVE_MODE, overridable
+ * dynamically via SdvManualCommand.mode). */
+static int drive_mode = DRIVE_MODE_AUTO;
 
 // Sensors
 static WbDeviceTag camera;
@@ -55,6 +71,20 @@ static WbDeviceTag sick;
 static int sick_width = -1;
 static double sick_fov = -1.0;
 static bool enable_collision_avoidance = false;
+
+// Articulated body devices (doors / windows / rear dumper)
+static WbDeviceTag body_door_motor[SDV_DOOR_COUNT];
+static WbDeviceTag body_door_sensor[SDV_DOOR_COUNT];
+static WbDeviceTag body_window_motor[SDV_DOOR_COUNT];
+static WbDeviceTag body_window_sensor[SDV_DOOR_COUNT];
+static WbDeviceTag rear_dumper_motor;
+static WbDeviceTag rear_dumper_sensor;
+
+static const double DOOR_OPEN_RAD = 1.05;
+static const double WINDOW_TRAVEL_M = 0.30;
+static const double REAR_DUMPER_OPEN_RAD = 1.35;
+
+static double clamp(double value, double low, double high);
 
 // SDV bus state
 static WbNodeRef robot_node = NULL;
@@ -140,6 +170,48 @@ static void send_powertrain(double sim_time) {
   send_message(SDV_DOMAIN_POWERTRAIN, SDV_KIND_STATE, sim_time, &p, sizeof(p));
 }
 
+static void init_body_devices(void) {
+  static const char *door_motor_names[SDV_DOOR_COUNT] = {
+      "door_fl_motor", "door_fr_motor", "door_rl_motor", "door_rr_motor"};
+  static const char *door_sensor_names[SDV_DOOR_COUNT] = {
+      "door_fl_sensor", "door_fr_sensor", "door_rl_sensor", "door_rr_sensor"};
+  static const char *window_motor_names[SDV_DOOR_COUNT] = {
+      "window_fl_motor", "window_fr_motor", "window_rl_motor", "window_rr_motor"};
+  static const char *window_sensor_names[SDV_DOOR_COUNT] = {
+      "window_fl_sensor", "window_fr_sensor", "window_rl_sensor", "window_rr_sensor"};
+
+  int doors = 0;
+  int windows = 0;
+  for (int i = 0; i < SDV_DOOR_COUNT; ++i) {
+    body_door_motor[i] = wb_robot_get_device(door_motor_names[i]);
+    body_door_sensor[i] = wb_robot_get_device(door_sensor_names[i]);
+    body_window_motor[i] = wb_robot_get_device(window_motor_names[i]);
+    body_window_sensor[i] = wb_robot_get_device(window_sensor_names[i]);
+    if (body_door_motor[i]) {
+      wb_motor_set_velocity(body_door_motor[i], 2.0);
+      ++doors;
+    }
+    if (body_door_sensor[i])
+      wb_position_sensor_enable(body_door_sensor[i], TIME_STEP);
+    if (body_window_motor[i]) {
+      wb_motor_set_velocity(body_window_motor[i], 0.4);
+      ++windows;
+    }
+    if (body_window_sensor[i])
+      wb_position_sensor_enable(body_window_sensor[i], TIME_STEP);
+  }
+
+  rear_dumper_motor = wb_robot_get_device("rear_dumper_motor");
+  rear_dumper_sensor = wb_robot_get_device("rear_dumper_sensor");
+  if (rear_dumper_motor)
+    wb_motor_set_velocity(rear_dumper_motor, 1.5);
+  if (rear_dumper_sensor)
+    wb_position_sensor_enable(rear_dumper_sensor, TIME_STEP);
+
+  printf("[controller] body devices: %d doors, %d windows, rear dumper=%d\n",
+         doors, windows, rear_dumper_motor != 0);
+}
+
 static void send_body(double sim_time) {
   SdvBody b;
   b.indicator = (uint8_t)wbu_driver_get_indicator();
@@ -152,10 +224,23 @@ static void send_body(double sim_time) {
   if (!isfinite(current_speed))
     current_speed = 0.0;
   for (int i = 0; i < SDV_DOOR_COUNT; ++i) {
-    b.door_open[i] = 0;
-    b.window_position[i] = 0;
+    double door_pos = body_door_sensor[i]
+                          ? wb_position_sensor_get_value(body_door_sensor[i])
+                          : 0.0;
+    b.door_open[i] = (fabs(door_pos) > 0.5 * DOOR_OPEN_RAD) ? 1 : 0;
+
+    double win_pos = body_window_sensor[i]
+                         ? wb_position_sensor_get_value(body_window_sensor[i])
+                         : 0.0;
+    b.window_position[i] =
+        (uint8_t)lround(clamp(-win_pos / WINDOW_TRAVEL_M * 100.0, 0.0, 100.0));
     b.door_locked[i] = (current_speed > 5.0) ? 1 : 0;
   }
+
+  double dumper_pos =
+      rear_dumper_sensor ? wb_position_sensor_get_value(rear_dumper_sensor) : 0.0;
+  b.rear_dumper =
+      (uint8_t)lround(clamp(dumper_pos / REAR_DUMPER_OPEN_RAD * 100.0, 0.0, 100.0));
 
   send_message(SDV_DOMAIN_BODY, SDV_KIND_STATE, sim_time, &b, sizeof(b));
 }
@@ -168,10 +253,34 @@ static void apply_body_command(const SdvBodyCommand *cmd) {
   wbu_driver_set_dipped_beams(cmd->dipped != 0);
   wbu_driver_set_antifog_lights(cmd->antifog != 0);
   wbu_driver_set_wiper_mode((WbuDriverWiperMode)cmd->wiper);
+
+  for (int i = 0; i < SDV_DOOR_COUNT; ++i) {
+    /* +Y is the left side: FL(0) and RL(2) open with a negative Z rotation. */
+    double door_target = 0.0;
+    if (cmd->door_open[i]) {
+      bool left_side = (i == 0 || i == 2);
+      door_target = left_side ? -DOOR_OPEN_RAD : DOOR_OPEN_RAD;
+    }
+    if (body_door_motor[i])
+      wb_motor_set_position(body_door_motor[i], door_target);
+
+    double win_target =
+        -clamp((double)cmd->window_position[i], 0.0, 100.0) / 100.0 *
+        WINDOW_TRAVEL_M;
+    if (body_window_motor[i])
+      wb_motor_set_position(body_window_motor[i], win_target);
+  }
+
+  if (rear_dumper_motor) {
+    double target = clamp((double)cmd->rear_dumper, 0.0, 100.0) / 100.0 *
+                    REAR_DUMPER_OPEN_RAD;
+    wb_motor_set_position(rear_dumper_motor, target);
+  }
 }
 
-static int recv_message(SdvCommand *cmd, SdvBodyCommand *body_cmd) {
-  static unsigned char incoming_raw[sizeof(SdvCommand)];
+static int recv_message(SdvCommand *cmd, SdvBodyCommand *body_cmd,
+                        SdvManualCommand *manual_cmd) {
+  static unsigned char incoming_raw[sizeof(SdvCommand)]; /* manual fits too (40B) */
   int n = ecu_bus_recv(incoming_raw, sizeof(incoming_raw));
   if (n <= 0)
     return 0;
@@ -181,6 +290,13 @@ static int recv_message(SdvCommand *cmd, SdvBodyCommand *body_cmd) {
     memcpy(body_cmd, incoming_raw, sizeof(SdvBodyCommand));
     apply_body_command(body_cmd);
     return 1;
+  }
+  if (magic == SDV_MANUAL_CMD_MAGIC && n >= (int)sizeof(SdvManualCommand)) {
+    memcpy(manual_cmd, incoming_raw, sizeof(SdvManualCommand));
+    /* Bascule dynamique AUTO/MANUAL sans relancer Webots. */
+    drive_mode = (manual_cmd->mode == DRIVE_MODE_MANUAL) ? DRIVE_MODE_MANUAL
+                                                         : DRIVE_MODE_AUTO;
+    return 3;
   }
   if (magic == SDV_CMD_MAGIC && n == (int)sizeof(SdvCommand)) {
     memcpy(cmd, incoming_raw, sizeof(SdvCommand));
@@ -391,6 +507,18 @@ int main(int argc, char **argv) {
   else
     printf("[controller] camera JPEG disabled (BGRA raw)\n");
 
+  const char *drive_mode_env = getenv("DRIVE_MODE");
+  if (drive_mode_env) {
+    int value = atoi(drive_mode_env);
+    if (value == DRIVE_MODE_AUTO || value == DRIVE_MODE_MANUAL)
+      drive_mode = value;
+    else
+      fprintf(stderr, "[controller] DRIVE_MODE invalide '%s' (0=AUTO, 1=MANUAL), AUTO par defaut\n",
+              drive_mode_env);
+  }
+  printf("[controller] DRIVE_MODE=%d (%s)\n", drive_mode,
+         drive_mode == DRIVE_MODE_MANUAL ? "MANUAL" : "AUTO");
+
   robot_node = wb_supervisor_node_get_self();
 
   // Detect and enable the sensors.
@@ -416,12 +544,13 @@ int main(int argc, char **argv) {
     sick_width = wb_lidar_get_horizontal_resolution(sick);
     sick_fov = wb_lidar_get_fov(sick);
   }
+  init_body_devices();
   // TORQUE mode: driver gear/throttle are explicit, no cruise control.
   wbu_driver_set_gear(1);
   wbu_driver_set_throttle(0.0);
   wbu_driver_set_brake_intensity(1.0);
-  printf("[controller] edge I/O only: TORQUE mode, waiting for ECU1 commands on port %d\n",
-         SDV_COMMAND_PORT);
+  printf("[controller] edge I/O only: TORQUE mode, DRIVE_MODE=%d, waiting for ECU1 commands on port %d\n",
+         drive_mode, SDV_COMMAND_PORT);
   // Feux et essuie-glaces comme autonomous_vehicle.c (L6).
   wbu_driver_set_hazard_flashers(true);
   wbu_driver_set_dipped_beams(true);
@@ -451,6 +580,12 @@ int main(int argc, char **argv) {
   int have_command = 0;
   SdvCommand command;
   memset(&command, 0, sizeof(command));
+  int have_manual = 0;
+  SdvManualCommand manual_command;
+  memset(&manual_command, 0, sizeof(manual_command));
+  double manual_brake = 1.0;
+  struct timespec last_manual_ts;
+  clock_gettime(CLOCK_MONOTONIC, &last_manual_ts);
   uint32_t last_seq = 0;
   struct timespec last_rx_ts;
   clock_gettime(CLOCK_MONOTONIC, &last_rx_ts);
@@ -464,8 +599,15 @@ int main(int argc, char **argv) {
     /* Vider les commandes disponibles (non bloquant). */
     SdvCommand incoming;
     SdvBodyCommand incoming_body;
+    SdvManualCommand incoming_manual;
     int kind;
-    while ((kind = recv_message(&incoming, &incoming_body)) > 0) {
+    while ((kind = recv_message(&incoming, &incoming_body, &incoming_manual)) > 0) {
+      if (kind == 3) {
+        manual_command = incoming_manual;
+        last_manual_ts = now_ts;
+        have_manual = 1;
+        continue;
+      }
       if (kind != 2)
         continue;
       if (!have_command || incoming.seq >= last_seq) {
@@ -497,7 +639,72 @@ int main(int argc, char **argv) {
       int applied = 0;
       double rtt_ms = -1.0;
 
-      if (lockstep) {
+      if (drive_mode == DRIVE_MODE_MANUAL) {
+        /* Mode manuel : watchdog temps reel, pas de lockstep ni de PI vitesse. */
+        int timeout = 1;
+        if (have_manual) {
+          double age_ms = (now_ts.tv_sec - last_manual_ts.tv_sec) * 1000.0 +
+                          (now_ts.tv_nsec - last_manual_ts.tv_nsec) / 1e6;
+          if (age_ms <= COMMAND_TIMEOUT * 1000.0)
+            timeout = 0;
+        }
+        if (timeout) {
+          apply_torque_brake(1.0);
+          manual_brake = 1.0;
+          cruising_speed = 0.0;
+          static double last_ms_log = -1e9;
+          if (now_sim - last_ms_log >= 1.0) {
+            last_ms_log = now_sim;
+            fprintf(stderr, "[controller] MANUAL timeout/absence de commande frame %u: frein\n",
+                    this_frame);
+          }
+        } else {
+          double steer = manual_command.steering_angle;
+          if (!isfinite(steer))
+            steer = applied_steering;
+          steer = clamp(steer, -0.5, 0.5);
+          wbu_driver_set_steering_angle(steer);
+          applied_steering = steer;
+
+          int gear = manual_command.gear;
+          int gear_max = wbu_driver_get_gear_number();
+          if (gear < -1)
+            gear = -1;
+          if (gear > gear_max)
+            gear = gear_max;
+          wbu_driver_set_gear(gear);
+
+          double throttle = manual_command.throttle;
+          double brake = manual_command.brake;
+          if (!isfinite(throttle))
+            throttle = 0.0;
+          if (!isfinite(brake))
+            brake = 1.0;
+          throttle = clamp(throttle, 0.0, 1.0);
+          brake = clamp(brake, 0.0, 1.0);
+          manual_brake = brake;
+          /* Le frein est prioritaire sur le throttle. */
+          if (brake > 0.0) {
+            wbu_driver_set_throttle(0.0);
+            wbu_driver_set_brake_intensity(brake);
+          } else {
+            wbu_driver_set_throttle(throttle);
+            wbu_driver_set_brake_intensity(0.0);
+          }
+          applied = 1;
+        }
+        static double last_ms_report = -1e9;
+        if (now_sim - last_ms_report >= 1.0) {
+          last_ms_report = now_sim;
+          double show_throttle = isfinite(manual_command.throttle)
+                                     ? clamp(manual_command.throttle, 0.0, 1.0)
+                                     : 0.0;
+          fprintf(stderr,
+                  "[controller] MANUAL steer=%+.3f gear=%d throttle=%.2f brake=%.2f%s\n",
+                  applied_steering, manual_command.gear, show_throttle, manual_brake,
+                  timeout ? " (FAILSAFE)" : "");
+        }
+      } else if (lockstep) {
         /* Attendre une commande avec frame_seq == this_frame. */
         int waited = 0;
         while (waited < lockstep_timeout_ms) {
@@ -508,8 +715,15 @@ int main(int argc, char **argv) {
           /* Vider encore les commandes. */
           SdvCommand inc;
           SdvBodyCommand inc_body;
+          SdvManualCommand inc_manual;
           int m;
-          while ((m = recv_message(&inc, &inc_body)) > 0) {
+          while ((m = recv_message(&inc, &inc_body, &inc_manual)) > 0) {
+            if (m == 3) {
+              manual_command = inc_manual;
+              last_manual_ts = now_ts;
+              have_manual = 1;
+              continue;
+            }
             if (m != 2)
               continue;
             if (inc.frame_seq == this_frame) {
@@ -600,11 +814,17 @@ int main(int argc, char **argv) {
 
       /* Trace. */
       if (trace_file) {
-        int en = have_command ? (command.enabled ? 1 : 0) : 0;
+        int en;
+        double brake_col;
+        if (drive_mode == DRIVE_MODE_MANUAL) {
+          en = have_manual ? 1 : 0;
+          brake_col = manual_brake;
+        } else {
+          en = have_command ? (command.enabled ? 1 : 0) : 0;
+          brake_col = (applied ? (command.enabled ? 0.0 : 0.4) : 1.0);
+        }
         fprintf(trace_file, "%.3f,%.6f,%.2f,%.2f,%d,%.3f\n",
-                now_sim, applied_steering, cruising_speed,
-                (applied ? (command.enabled ? 0.0 : 0.4) : 1.0),
-                en, rtt_ms);
+                now_sim, applied_steering, cruising_speed, brake_col, en, rtt_ms);
         fflush(trace_file);
       }
 
