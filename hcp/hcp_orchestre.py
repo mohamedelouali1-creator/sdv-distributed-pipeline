@@ -419,13 +419,10 @@ class HcpValService(val_pb2_grpc.VALServicer):
         return path
 
     def _apply_value(self, path, value):
-        if isinstance(value, bool):
-            val = val_pb2.Value(bool=value)
-        elif isinstance(value, int):
-            val = val_pb2.Value(uint32=int(value))
-        else:
-            raise ValueError("expected bool or integer value for body signal")
-        self._body.merge_signal(path, val)
+        # `value` is already a kuksa.val.v2.Value message coming from the
+        # request (data_point.value for PublishValue, value for Actuate).
+        # BodyCommandOrchestrator.merge_signal expects that message directly.
+        self._body.merge_signal(path, value)
 
     def PublishValue(self, request, context):
         path = self._signal_path(request, context)
