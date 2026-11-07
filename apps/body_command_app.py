@@ -6,10 +6,9 @@ endpoint (`Actuate`). This completes the control pipeline:
 
     App client -> HCP -> ECU4 -> sdv_vehicle.c -> Webots
 
-Only the body signals currently supported by the pipeline are exposed here:
-dipped beam, front anti-fog lights, hazard flashers, left/right indicators
-and the front wiper mode. Doors and windows are *not* part of the
-`BodyCommand` protocol yet, so they are not proposed by this app.
+Exposed signals: dipped beam, front anti-fog lights, hazard flashers,
+left/right indicators, front wiper mode, the four doors, the four windows
+and the rear trunk/tailgate (rear dumper).
 
 Usage:
     python3 apps/body_command_app.py                      # GUI (default)
@@ -34,8 +33,26 @@ P_HAZARD = "Vehicle.Body.Lights.Hazard.IsSignalling"
 P_LEFT = "Vehicle.Body.Lights.DirectionIndicator.Left.IsSignalling"
 P_RIGHT = "Vehicle.Body.Lights.DirectionIndicator.Right.IsSignalling"
 P_WIPER = "Vehicle.Body.Windshield.Wiping.Sweep.Type"
+P_DUMPER = "Vehicle.Body.Trunk.Rear.IsOpen"
+
+DOOR_NAMES = ("fl", "fr", "rl", "rr")
+DOOR_PATHS = {
+    "fl": "Vehicle.Cabin.Door.Row1.DriverSide",
+    "fr": "Vehicle.Cabin.Door.Row1.PassengerSide",
+    "rl": "Vehicle.Cabin.Door.Row2.DriverSide",
+    "rr": "Vehicle.Cabin.Door.Row2.PassengerSide",
+}
+P_DOOR = {name: f"{path}.IsOpen" for name, path in DOOR_PATHS.items()}
+P_WINDOW = {name: f"{path}.Window.Position" for name, path in DOOR_PATHS.items()}
+DOOR_LABELS = {
+    "fl": "Avant gauche",
+    "fr": "Avant droit",
+    "rl": "Arriere gauche",
+    "rr": "Arriere droit",
+}
 
 WIPER_MODES = {0: "OFF", 1: "SLOW", 2: "MEDIUM", 3: "FAST"}
+WINDOW_POSITIONS = ("0", "25", "50", "75", "100")
 
 
 class BodyClient:
@@ -81,6 +98,15 @@ class BodyClient:
     def set_wiper(self, mode):
         self.actuate(P_WIPER, uint32=int(mode))
 
+    def set_door(self, name, on):
+        self.actuate(P_DOOR[name], bool=on)
+
+    def set_window(self, name, position):
+        self.actuate(P_WINDOW[name], uint32=max(0, min(100, int(position))))
+
+    def set_rear_dumper(self, on):
+        self.actuate(P_DUMPER, bool=on)
+
     def set_indicator(self, side):
         if side == "left":
             self.set_left(True)
@@ -96,6 +122,10 @@ class BodyClient:
         self.set_hazard(False)
         self.set_indicator("off")
         self.set_wiper(0)
+        for name in DOOR_NAMES:
+            self.set_door(name, False)
+            self.set_window(name, 0)
+        self.set_rear_dumper(False)
 
 
 def run_test(client, pause=0.4):
@@ -108,6 +138,9 @@ def run_test(client, pause=0.4):
         ("wiper SLOW", lambda: client.set_wiper(1)),
         ("indicator RIGHT", lambda: client.set_indicator("right")),
         ("wiper FAST", lambda: client.set_wiper(3)),
+        ("door FL open", lambda: client.set_door("fl", True)),
+        ("window FL fully open", lambda: client.set_window("fl", 100)),
+        ("rear dumper open", lambda: client.set_rear_dumper(True)),
         ("all OFF", client.all_off),
     ]
     for desc, fn in steps:
@@ -123,7 +156,7 @@ def run_gui(client):
 
     root = tk.Tk()
     root.title("SDV Body Control - App client -> HCP")
-    root.minsize(360, 380)
+    root.minsize(360, 720)
 
     style = ttk.Style(root)
     try:
@@ -137,6 +170,9 @@ def run_gui(client):
     dipped = tk.BooleanVar(value=False)
     antifog = tk.BooleanVar(value=False)
     hazard = tk.BooleanVar(value=False)
+    doors = {name: tk.BooleanVar(value=False) for name in DOOR_NAMES}
+    windows = {name: tk.StringVar(value="0") for name in DOOR_NAMES}
+    dumper = tk.BooleanVar(value=False)
 
     def send(label, fn):
         try:
@@ -203,6 +239,51 @@ def run_gui(client):
             ),
         ).pack(anchor="w")
 
+    door_frame = ttk.LabelFrame(root, text="Portes", padding=10)
+    door_frame.pack(fill="x", padx=12, pady=6)
+    for name in DOOR_NAMES:
+        ttk.Checkbutton(
+            door_frame,
+            text=DOOR_LABELS[name],
+            variable=doors[name],
+            command=lambda n=name: send(
+                f"porte {n}", lambda: client.set_door(n, doors[n].get())
+            ),
+        ).pack(anchor="w")
+
+    window_frame = ttk.LabelFrame(root, text="Fenetres (% ouvert)", padding=10)
+    window_frame.pack(fill="x", padx=12, pady=6)
+    for name in DOOR_NAMES:
+        row = ttk.Frame(window_frame)
+        row.pack(fill="x")
+        ttk.Label(row, text=DOOR_LABELS[name], width=18).pack(side="left")
+        combo = ttk.Combobox(
+            row,
+            textvariable=windows[name],
+            values=WINDOW_POSITIONS,
+            state="readonly",
+            width=6,
+        )
+        combo.pack(side="left")
+        combo.bind(
+            "<<ComboboxSelected>>",
+            lambda _evt, n=name: send(
+                f"fenetre {n} {windows[n].get()}%",
+                lambda: client.set_window(n, int(windows[n].get())),
+            ),
+        )
+
+    dumper_frame = ttk.LabelFrame(root, text="Hayon / coffre", padding=10)
+    dumper_frame.pack(fill="x", padx=12, pady=6)
+    ttk.Checkbutton(
+        dumper_frame,
+        text="Ouvrir le hayon (rear dumper)",
+        variable=dumper,
+        command=lambda: send(
+            "hayon", lambda: client.set_rear_dumper(dumper.get())
+        ),
+    ).pack(anchor="w")
+
     actions = ttk.Frame(root, padding=(12, 4, 12, 10))
     actions.pack(fill="x")
 
@@ -212,6 +293,10 @@ def run_gui(client):
         hazard.set(False)
         side.set("off")
         wiper.set(0)
+        for name in DOOR_NAMES:
+            doors[name].set(False)
+            windows[name].set("0")
+        dumper.set(False)
         send("tout eteindre", client.all_off)
 
     ttk.Button(actions, text="Tout eteindre", command=turn_off).pack(anchor="w")

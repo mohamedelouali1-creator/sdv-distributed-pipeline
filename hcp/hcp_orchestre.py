@@ -320,10 +320,21 @@ class BodyCommandOrchestrator:
         "Vehicle.Body.Lights.Hazard.IsSignalling": "hazard",
         "Vehicle.Body.Lights.DirectionIndicator.Left.IsSignalling": "left_indicator",
         "Vehicle.Body.Lights.DirectionIndicator.Right.IsSignalling": "right_indicator",
+        "Vehicle.Cabin.Door.Row1.DriverSide.IsOpen": "door_fl",
+        "Vehicle.Cabin.Door.Row1.PassengerSide.IsOpen": "door_fr",
+        "Vehicle.Cabin.Door.Row2.DriverSide.IsOpen": "door_rl",
+        "Vehicle.Cabin.Door.Row2.PassengerSide.IsOpen": "door_rr",
+        "Vehicle.Body.Trunk.Rear.IsOpen": "rear_dumper",
     }
     _UINT_SIGNALS = {
         "Vehicle.Body.Windshield.Wiping.Sweep.Type": "wiper",
+        "Vehicle.Cabin.Door.Row1.DriverSide.Window.Position": "window_fl",
+        "Vehicle.Cabin.Door.Row1.PassengerSide.Window.Position": "window_fr",
+        "Vehicle.Cabin.Door.Row2.DriverSide.Window.Position": "window_rl",
+        "Vehicle.Cabin.Door.Row2.PassengerSide.Window.Position": "window_rr",
     }
+    _DOOR_INDEX = {"door_fl": 0, "door_fr": 1, "door_rl": 2, "door_rr": 3}
+    _WINDOW_INDEX = {"window_fl": 0, "window_fr": 1, "window_rl": 2, "window_rr": 3}
 
     def __init__(self, ecu4_target):
         self._channel = grpc.insecure_channel(ecu4_target)
@@ -337,6 +348,9 @@ class BodyCommandOrchestrator:
             "dipped": False,
             "antifog": False,
             "wiper": 0,
+            "door_open": [0, 0, 0, 0],
+            "window_position": [0, 0, 0, 0],
+            "rear_dumper": 0,
         }
 
     def stop(self):
@@ -377,6 +391,14 @@ class BodyCommandOrchestrator:
                 self._state["indicator"] = 2 if parsed else 0
             elif field == "right_indicator":
                 self._state["indicator"] = 1 if parsed else 0
+            elif field in self._DOOR_INDEX:
+                self._state["door_open"][self._DOOR_INDEX[field]] = 1 if parsed else 0
+            elif field in self._WINDOW_INDEX:
+                self._state["window_position"][self._WINDOW_INDEX[field]] = max(
+                    0, min(100, int(parsed))
+                )
+            elif field == "rear_dumper":
+                self._state["rear_dumper"] = 100 if parsed else 0
             else:
                 self._state[field] = parsed
             self._seq += 1
@@ -387,6 +409,9 @@ class BodyCommandOrchestrator:
                 dipped=self._state["dipped"],
                 antifog=self._state["antifog"],
                 wiper=self._state["wiper"],
+                door_open=self._state["door_open"],
+                window_position=self._state["window_position"],
+                rear_dumper=self._state["rear_dumper"],
             )
         return self._send(command)
 

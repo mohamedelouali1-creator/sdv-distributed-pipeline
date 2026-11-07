@@ -432,6 +432,7 @@ const P = {
 const SIG = {};          // path -> last live value from the WebSocket bridge
 const V = k => (P[k] !== undefined && SIG[P[k]] !== undefined) ? SIG[P[k]] : SIG[k];
 let live = false;
+let everLive = false;
 let liveLidar = null;
 let liveCam = null;
 let camImgUrl = '';
@@ -710,7 +711,7 @@ function stepSim(dt) {
   S[P.dipped] = !!p.dipped; S[P.fog] = !!p.fog; S[P.hazard] = !!p.hazard;
   S[P.tl] = p.turn === 'L'; S[P.tr] = p.turn === 'R';
   S[P.wiper] = p.wiper || 'OFF'; S[P.lane] = !!sim.lane;
-  DOORS.forEach(k => { S[P['d' + k]] = !!(p.doors && p.doors.indexOf(k) >= 0); S[P['n' + k]] = 100 - sim.win[k]; });
+  DOORS.forEach(k => { S[P['d' + k]] = !!(p.doors && p.doors.indexOf(k) >= 0); S[P['n' + k]] = 100 * sim.win[k]; });
   S[P.hood] = !!p.hood; S[P.trunk] = !!p.trunk;
 }
 
@@ -940,7 +941,7 @@ function updateText() {
   // openings
   let nDoors = 0, nWin = 0;
   DOORS.forEach(k => {
-    const d = !!V('d' + k), pos = V('n' + k), open = pos == null ? 0 : 100 - pos;
+    const d = !!V('d' + k), pos = V('n' + k), open = pos == null ? 0 : pos;
     nDoors += d ? 1 : 0; nWin += open > 2 ? 1 : 0;
     rows[k].btn.classList.toggle('open', d); setText(rows[k].btn, d ? 'Open' : 'Closed');
     setText(rows[k].out, f0(open) + '%');
@@ -975,20 +976,30 @@ const chipsHost = $('#chips');
 /* ===== live feed ===== */
 function setSrc(txt, st) { const p = $('#pillSrc'); p.className = 'pill st-' + st; setText(p.lastElementChild, txt); }
 window.SDV = {
-  push(map) { live = true; for (const k in map) SIG[k] = map[k]; setSrc('Live', 'ok'); },
-  lidar(fov, ranges) { live = true; liveLidar = { fov: fov || Math.PI, ranges: Float32Array.from(ranges, r => (r > 0 && isFinite(r)) ? r : NaN) }; },
+  push(map) { live = true; everLive = true; for (const k in map) SIG[k] = map[k]; setSrc('Live', 'ok'); },
+  lidar(fov, ranges) { live = true; everLive = true; liveLidar = { fov: fov || Math.PI, ranges: Float32Array.from(ranges, r => (r > 0 && isFinite(r)) ? r : NaN) }; },
   camera(msg) {
-    live = true; liveCam = msg;
+    live = true; everLive = true; liveCam = msg;
     const url = 'data:image/jpeg;base64,' + msg.jpeg;
     if (url !== camImgUrl) { camImgUrl = url; camImg.src = url; }
     setSrc('Live · ws', 'ok');
   }
 };
 const WS_URL = 'ws://127.0.0.1:8765';
-const sock = new WebSocket(WS_URL);
-sock.onopen = () => setSrc('Live · ws', 'ok');
-sock.onclose = () => { live = false; setSrc('Simulation', 'warn'); };
-sock.onmessage = e => { try { const m = JSON.parse(e.data); if (m.values) window.SDV.push(m.values); if (m.lidar) window.SDV.lidar(m.lidar.fov, m.lidar.ranges); if (m.camera) window.SDV.camera(m.camera); } catch (_) {} };
+function connectWS() {
+  const sock = new WebSocket(WS_URL);
+  sock.onopen = () => setSrc('Live · ws', 'ok');
+  sock.onmessage = e => { try { const m = JSON.parse(e.data); if (m.values) window.SDV.push(m.values); if (m.lidar) window.SDV.lidar(m.lidar.fov, m.lidar.ranges); if (m.camera) window.SDV.camera(m.camera); } catch (_) {} };
+  sock.onclose = () => {
+    // Once live data has been seen, never resume the canned simulation:
+    // keep the last real values on screen and reconnect automatically.
+    if (!everLive) { live = false; setSrc('Simulation', 'warn'); }
+    else setSrc('Reconnecting…', 'warn');
+    setTimeout(connectWS, 2000);
+  };
+  sock.onerror = () => { try { sock.close(); } catch (_) {} };
+}
+connectWS();
 
 /* ===== main loop ===== */
 setInterval(() => setText($('#clock'), new Date().toTimeString().slice(0, 8)), 1000);

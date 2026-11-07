@@ -65,8 +65,9 @@ DYNAMICS_FMT = "<13d"       # pos[3], rpy[3], vel[3], omega[3], speed
 POWERTRAIN_FMT = "<di4dddd"  # rpm, gear, wheel[4] rad/s, throttle, brake, torque
 SENSOR_FMT = "<4HIIf"        # sensor, width, height, channels, encoding, len, fov
 SENSOR_HEADER_SIZE = struct.calcsize(SENSOR_FMT)
-BODY_FMT = "<4Bi12B"         # indicator, hazard, dipped, antifog, wiper,
-                             # door_open[4], window_position[4], door_locked[4]
+BODY_FMT = "<4Bi13B"         # indicator, hazard, dipped, antifog, wiper,
+                             # door_open[4], window_position[4], door_locked[4],
+                             # rear_dumper
 RADAR_TARGET_FMT = "<4d"     # distance, received_power, speed, azimuth
 RADAR_TARGET_SIZE = struct.calcsize(RADAR_TARGET_FMT)
 CALIB_FMT = "<3d9ddII3d9ddI3d9dd"
@@ -77,7 +78,9 @@ COMMAND_FMT = "<IIdddiI"  # magic, seq, steering_angle, target_speed_kmh, brake,
 COMMAND_SIZE = struct.calcsize(COMMAND_FMT)
 FEEDBACK_FMT = "<IIdddid"  # magic, seq, sim_time, speed, rpm, gear, steering
 FEEDBACK_SIZE = struct.calcsize(FEEDBACK_FMT)
-BODY_COMMAND_FMT = "<II4Bi"  # magic, seq, indicator, hazard, dipped, antifog, wiper
+BODY_COMMAND_FMT = "<II4Bi4B4BB"  # magic, seq, indicator, hazard, dipped,
+                                 # antifog, wiper, door_open[4],
+                                 # window_position[4], rear_dumper
 BODY_COMMAND_SIZE = struct.calcsize(BODY_COMMAND_FMT)
 BODY_COMMAND_MAGIC = 0x53445642  # "SDVB"
 
@@ -116,7 +119,30 @@ def pack_command(seq, steering_angle, target_speed_kmh, enabled, frame_seq=0):
     )
 
 
-def pack_body_command(seq, indicator, hazard, dipped, antifog, wiper):
+def _four(values):
+    """Return a 4-tuple of clamped bytes from an optional sequence."""
+    if values is None:
+        values = ()
+    out = []
+    for i in range(4):
+        value = values[i] if i < len(values) else 0
+        out.append(max(0, min(255, int(value))))
+    return out
+
+
+def pack_body_command(
+    seq,
+    indicator,
+    hazard,
+    dipped,
+    antifog,
+    wiper,
+    door_open=None,
+    window_position=None,
+    rear_dumper=0,
+):
+    doors = _four(door_open)
+    windows = _four(window_position)
     return struct.pack(
         BODY_COMMAND_FMT,
         BODY_COMMAND_MAGIC,
@@ -126,6 +152,9 @@ def pack_body_command(seq, indicator, hazard, dipped, antifog, wiper):
         1 if dipped else 0,
         1 if antifog else 0,
         int(wiper),
+        *doors,
+        *windows,
+        max(0, min(255, int(rear_dumper))),
     )
 
 
@@ -267,6 +296,7 @@ def _decode(header, payload):
             door_open=list(values[5:9]),
             window_position=list(values[9:13]),
             door_locked=list(values[13:17]),
+            rear_dumper=values[17],
         )
 
     return msg

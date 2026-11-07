@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """ECU 4 - Body.
 
-Binds 127.0.0.1:6004 and prints lights / wiper signals.
+Receives body telemetry (lights, wiper, doors, windows, rear dumper) and
+forwards body commands from the HCP to the Webots controller.
 """
 
 import argparse
@@ -43,6 +44,9 @@ class BodyCommandService(sdv_pb2_grpc.BodyCommandServiceServicer):
                 bool(request.dipped),
                 bool(request.antifog),
                 int(request.wiper),
+                door_open=list(request.door_open),
+                window_position=list(request.window_position),
+                rear_dumper=int(request.rear_dumper),
             )
         try:
             self.sock.sendto(frame, self.addr)
@@ -70,7 +74,8 @@ def format_message(msg):
         f"[ECU4-Body] t={msg['time']:.2f}s seq={msg['seq']} "
         f"indicator={indicator} hazard={msg['hazard']} "
         f"dipped={msg['dipped']} antifog={msg['antifog']} wiper={wiper} "
-        f"doors=[{doors}] windows=[{windows}] locked=[{locked}]"
+        f"doors=[{doors}] windows=[{windows}] locked=[{locked}] "
+        f"rear_dumper={msg['rear_dumper']}%"
     )
 
 
@@ -125,6 +130,7 @@ def main():
                 msg["indicator"], msg["hazard"], msg["dipped"], msg["antifog"],
                 msg["wiper"], tuple(msg["door_open"]),
                 tuple(msg["window_position"]), tuple(msg["door_locked"]),
+                msg["rear_dumper"],
             )
             if (signature != last_body
                     or now - last_body_time >= args.heartbeat):
@@ -144,6 +150,7 @@ def main():
                             door_open=msg["door_open"],
                             window_position=msg["window_position"],
                             door_locked=msg["door_locked"],
+                            rear_dumper=msg["rear_dumper"],
                         )
                     )
                 )
