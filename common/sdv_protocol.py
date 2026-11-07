@@ -55,6 +55,7 @@ COMMAND_PORT = 6010
 FEEDBACK_PORT = 6011
 COMMAND_MAGIC = 0x53445643  # "SDVC"
 FEEDBACK_MAGIC = 0x53445646  # "SDVF"
+MANUAL_COMMAND_MAGIC = 0x5344564D  # "SDVM"
 
 # Packed C structures, little-endian, no padding.
 # magic, domain, kind, seq, sim_time, payload_len, frag_index, frag_count, frag_offset
@@ -76,6 +77,10 @@ CALIB_SIZE = struct.calcsize(CALIB_FMT)
 # Control plane (UDP between ECU1 / ECU4 and the Webots controller).
 COMMAND_FMT = "<IIdddiI"  # magic, seq, steering_angle, target_speed_kmh, brake, enabled, frame_seq
 COMMAND_SIZE = struct.calcsize(COMMAND_FMT)
+MANUAL_COMMAND_FMT = "<IIdddii"  # magic, seq, steering_angle, throttle, brake, gear, mode
+MANUAL_COMMAND_SIZE = struct.calcsize(MANUAL_COMMAND_FMT)
+DRIVE_MODE_AUTO = 0
+DRIVE_MODE_MANUAL = 1
 FEEDBACK_FMT = "<IIdddid"  # magic, seq, sim_time, speed, rpm, gear, steering
 FEEDBACK_SIZE = struct.calcsize(FEEDBACK_FMT)
 BODY_COMMAND_FMT = "<II4Bi4B4BB"  # magic, seq, indicator, hazard, dipped,
@@ -117,6 +122,37 @@ def pack_command(seq, steering_angle, target_speed_kmh, enabled, frame_seq=0):
         1 if enabled else 0,
         int(frame_seq) & 0xFFFFFFFF,
     )
+
+
+def pack_manual_command(seq, steering_angle, throttle, brake, gear, mode):
+    return struct.pack(
+        MANUAL_COMMAND_FMT,
+        MANUAL_COMMAND_MAGIC,
+        seq & 0xFFFFFFFF,
+        float(steering_angle),
+        float(throttle),
+        float(brake),
+        int(gear),
+        int(mode),
+    )
+
+
+def decode_manual_command(data):
+    if len(data) != MANUAL_COMMAND_SIZE:
+        return None
+    magic, seq, steer, throttle, brake, gear, mode = struct.unpack(
+        MANUAL_COMMAND_FMT, data
+    )
+    if magic != MANUAL_COMMAND_MAGIC:
+        return None
+    return {
+        "seq": seq,
+        "steering_angle": steer,
+        "throttle": throttle,
+        "brake": brake,
+        "gear": gear,
+        "mode": mode,
+    }
 
 
 def _four(values):

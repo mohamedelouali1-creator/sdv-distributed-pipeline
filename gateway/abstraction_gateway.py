@@ -69,9 +69,9 @@ VSS_SIGNALS = {
         ("wiper_mode", "Vehicle.Body.Windshield.Front.Wiping.Mode", "string"),
     ],
     "decision": [
-        ("steer_deg", "Vehicle.Chassis.SteeringWheel.Angle", "float"),
+        ("steer_deg", "Vehicle.Chassis.SteeringWheel.Angle", "int32"),
         ("target_kmh", "Vehicle.ADAS.CruiseControl.SpeedSet", "float"),
-        ("enabled", "Vehicle.ADAS.IsEngaged", "bool"),
+        ("enabled", "Vehicle.ADAS.CruiseControl.IsActive", "bool"),
     ],
 }
 

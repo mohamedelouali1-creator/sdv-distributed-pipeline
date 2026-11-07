@@ -6,6 +6,8 @@ decision path and the client application control path:
 
     ECU3 --gRPC--> HCP --gRPC--> ECU1 --UDP--> Webots (driving decisions)
     Apps --gRPC--> HCP --gRPC--> ECU4 --UDP--> Webots (vehicle body)
+    Drive app --gRPC--> HCP --gRPC--> ECU1 --UDP--> Webots (manual driving,
+    mode AUTO/MANUAL dynamique via le signal Vehicle.DriveMode)
 
 """
 import argparse
@@ -429,11 +431,129 @@ class BodyCommandOrchestrator:
         return self._send(command)
 
 
-class HcpValService(val_pb2_grpc.VALServicer):
-    """Minimal KUKSA val.v2 server in the HCP for client body commands."""
+class DriveOrchestrator:
+    """Manual driving control plane: Drive app -> HCP -> ECU1 -> vehicle.
 
-    def __init__(self, body):
+    The Drive app actuates VSS/custom signals via the HCP KUKSA val.v2
+    endpoint; every accepted command is merged into a manual-drive state and
+    forwarded to the ECU1 `ManualDriveService` (which clamps and relays to the
+    Webots controller over UDP 6010 with the SDVM magic).
+
+    Signal mapping (VSS paths, steering angle in degrees like the gateway):
+      Vehicle.DriveMode                                uint32  0=AUTO, 1=MANUAL
+      Vehicle.Chassis.Accelerator.PedalPosition        uint32  percent 0..100
+      Vehicle.Chassis.Brake.PedalPosition              uint32  percent 0..100
+      Vehicle.Chassis.SteeringWheel.Angle              float   degrees (+/-30)
+      Vehicle.Powertrain.Transmission.SelectedGear     int32   -1=R, 0=N, 1..Fwd
+    """
+
+    _UINT_SIGNALS = {
+        "Vehicle.DriveMode": "mode",
+        "Vehicle.Chassis.Accelerator.PedalPosition": "throttle_pct",
+        "Vehicle.Chassis.Brake.PedalPosition": "brake_pct",
+    }
+    _INT_SIGNALS = {
+        "Vehicle.Powertrain.Transmission.SelectedGear": "gear",
+    }
+    _FLOAT_SIGNALS = {
+        "Vehicle.Chassis.SteeringWheel.Angle": "steer_deg",
+    }
+
+    def __init__(self, ecu1_target):
+        self._channel = grpc.insecure_channel(ecu1_target)
+        self._ecu1 = sdv_pb2_grpc.ManualDriveServiceStub(self._channel)
+        self._lock = threading.Lock()
+        self._seq = 0
+        self._last_error_time = 0.0
+        self._state = {
+            "mode": 0,
+            "throttle_pct": 0,
+            "brake_pct": 100,  # freinage initial securitaire
+            "steer_deg": 0.0,
+            "gear": 0,
+        }
+
+    def stop(self):
+        self._channel.close()
+
+    def _log_error(self, message):
+        now = time.monotonic()
+        with self._lock:
+            if now - self._last_error_time < 1.0:
+                return
+            self._last_error_time = now
+        print(f"[HCP-Drive] {message}", file=sys.stderr, flush=True)
+
+    def _extract_value(self, value, expected_kind):
+        typed = value.WhichOneof("typed_value")
+        if typed == "bool":
+            if expected_kind != "bool":
+                raise ValueError("bool value for non-bool signal")
+            return bool(value.bool)
+        if typed in ("uint32", "int32"):
+            if expected_kind == "bool":
+                raise ValueError("integer value for bool signal")
+            raw = int(value.uint32 if typed == "uint32" else value.int32)
+            if expected_kind == "float":
+                return float(raw)
+            return raw
+        if typed == "float":
+            return float(value.float)
+        raise ValueError(f"unsupported value type {typed}")
+
+    def merge_signal(self, path, value):
+        with self._lock:
+            if path in self._UINT_SIGNALS:
+                field, parsed = self._UINT_SIGNALS[path], int(
+                    self._extract_value(value, "uint")
+                )
+                if field == "mode":
+                    parsed = 1 if parsed == 1 else 0
+                else:
+                    parsed = max(0, min(100, parsed))
+                self._state[field] = parsed
+            elif path in self._INT_SIGNALS:
+                parsed = int(self._extract_value(value, "int"))
+                self._state["gear"] = max(-1, min(8, parsed))
+            elif path in self._FLOAT_SIGNALS:
+                parsed = float(self._extract_value(value, "float"))
+                if not math.isfinite(parsed):
+                    parsed = 0.0
+                self._state["steer_deg"] = max(-180.0, min(180.0, parsed))
+            else:
+                raise ValueError(f"unsupported drive signal {path}")
+            self._seq += 1
+            command = sdv_pb2.ManualDriveCommand(
+                seq=self._seq,
+                sim_time=time.time(),
+                steering_angle=math.radians(self._state["steer_deg"]),
+                throttle=self._state["throttle_pct"] / 100.0,
+                brake=self._state["brake_pct"] / 100.0,
+                gear=self._state["gear"],
+                mode=self._state["mode"],
+            )
+        return self._send(command)
+
+    def _send(self, command):
+        try:
+            self._ecu1.SendCommand(command, timeout=0.2)
+        except grpc.RpcError as exc:
+            self._log_error(f"ECU1 manual command failed: {exc.code().name}")
+            return None
+        return command
+
+    def send_command(self, command):
+        if command is None:
+            return None
+        return self._send(command)
+
+
+class HcpValService(val_pb2_grpc.VALServicer):
+    """Minimal KUKSA val.v2 server in the HCP for client body/drive commands."""
+
+    def __init__(self, body, drive):
         self._body = body
+        self._drive = drive
 
     def _signal_path(self, request, context):
         if not request.signal_id.WhichOneof("signal") == "path":
@@ -446,8 +566,13 @@ class HcpValService(val_pb2_grpc.VALServicer):
     def _apply_value(self, path, value):
         # `value` is already a kuksa.val.v2.Value message coming from the
         # request (data_point.value for PublishValue, value for Actuate).
-        # BodyCommandOrchestrator.merge_signal expects that message directly.
-        self._body.merge_signal(path, value)
+        # Each orchestrator.merge_signal expects that message directly.
+        try:
+            self._body.merge_signal(path, value)
+            return
+        except ValueError:
+            pass
+        self._drive.merge_signal(path, value)
 
     def PublishValue(self, request, context):
         path = self._signal_path(request, context)
@@ -477,7 +602,8 @@ def serve(args):
     server = grpc.server(futures.ThreadPoolExecutor(max_workers=4))
     decision_maker = DecisionMaker(args.ecu1, args.gateway, args.target_speed)
     body = BodyCommandOrchestrator(args.ecu4)
-    val_service = HcpValService(body)
+    drive = DriveOrchestrator(args.ecu1)
+    val_service = HcpValService(body, drive)
     sdv_pb2_grpc.add_DecisionIngestServicer_to_server(decision_maker, server)
     val_pb2_grpc.add_VALServicer_to_server(val_service, server)
     server.add_insecure_port(args.listen)
@@ -495,6 +621,7 @@ def serve(args):
         pass
     decision_maker.stop()
     body.stop()
+    drive.stop()
     server.stop(0)
     return 0
 

@@ -70,8 +70,25 @@ message VehicleCommand {
   uint64 frame_seq = 6;     // echoed from perception frame
 }
 
+// ---------------------------------------------------------------------------
+// Drive app -> HCP -> ECU1 : manual driving command (mode AUTO/MANUAL)
+// ---------------------------------------------------------------------------
+message ManualDriveCommand {
+  uint64 seq = 1;
+  double sim_time = 2;
+  double steering_angle = 3;  // desired wheel angle, rad (clamp ±0.5)
+  double throttle = 4;        // 0..1
+  double brake = 5;           // 0..1
+  int32 gear = 6;             // -1 reverse, 0 neutral, 1.. forward
+  int32 mode = 7;             // 0=AUTO (pipeline actuel), 1=MANUAL
+}
+
 service VehicleCommandService {
   rpc SendCommand(VehicleCommand) returns (Ack);
+}
+
+service ManualDriveService {
+  rpc SendCommand(ManualDriveCommand) returns (Ack);
 }
 
 // ---------------------------------------------------------------------------

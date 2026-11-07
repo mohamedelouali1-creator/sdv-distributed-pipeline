@@ -9,6 +9,12 @@ Webots (sdv_vehicle)
    |  UDP 6000/6001/6002/6003/6004 + feedback 6011
    v
 ECU3 ADAS --gRPC--> HCP orchestrateur --gRPC--> ECU1 --UDP 6010--> Webots
+                                   ^
+Drive app (mode/throttle/brake/steer/gear)
+   |  gRPC val.v2 :50052
+   v
+HCP DriveOrchestrator --gRPC 50053--> ECU1 --UDP 6010 (magic SDVM)--> Webots
+   (actif en DRIVE_MODE=MANUAL ou sur bascule dynamique Vehicle.DriveMode)
 
                     Body (confort)
 App --gRPC 50054--> ECU4 --UDP 6010 (magic body)--> Webots
@@ -16,6 +22,10 @@ App --gRPC 50054--> ECU4 --UDP 6010 (magic body)--> Webots
                     Télémétrie / abstraction
 ECU1/ECU2/ECU3/ECU4/DM --gRPC 50051--> Abstraction Gateway --> KUKSA Databroker (:55555)
 ECU3 raw frames        --gRPC 50051--> Gateway (monitoring) --> apps GUI (stream)
+
+                    Cockpit web (commands)
+Command dashboard --WS 8766--> apps/sdv_command_bridge.py --gRPC val.v2--> HCP
+                                                             (Actuate)
 
                     Monitoring web
 KUKSA Databroker (val.v2) --gRPC--┐
@@ -31,6 +41,10 @@ sdv-kuksa/
 │   ├── read_speed.py           Lecture basique (Vehicle.Speed, Yaw)
 │   ├── read_all_values.py      Lecture curses de tous les signaux VSS
 │   ├── monitoring_system_app.py GUI 4 tabs (Dynamics/Powertrain/Body/ADAS)
+│   ├── body_command_app.py     Client body : feux/essuie-glaces/portes (App -> HCP -> ECU4)
+│   ├── drive_app.py            Client conduite manuelle (App -> HCP -> ECU1 -> Webots)
+│   ├── sdv_command_dashboard.html Dashboard de commande web (mode/throttle/brake/steer/gear/body)
+│   ├── sdv_command_bridge.py   Bridge WebSocket :8766 (Dashboard -> HCP val.v2)
 │   ├── sdv_dashboard_bridge.py  Bridge WebSocket :8765 (KUKSA val.v2 + MonitoringStream)
 │   ├── sdv_monitoring_dashboard.html Dashboard web temps réel (canvas)
 │   └── pub_get_speed.py        Publie/lit Vehicle.Speed via KUKSA Databroker
@@ -49,6 +63,9 @@ sdv-kuksa/
 ├── proto/sdv.proto                     Contrat protobuf
 ├── tests/
 │   ├── test_protocol.py                Vérifie les structures UDP
+│   ├── test_manual_protocol.py         Vérifie la structure UDP manuelle (SDVM)
+│   ├── test_drive_orchestrator.py      Vérifie le chemin Drive app -> HCP -> ECU1 (headless)
+│   ├── test_command_bridge.py          Vérifie le bridge de commande (WS + faux HCP)
 │   └── test_decision_logic.py          Vérifie la logique HCP vs contrôleur C
 ├── webots/
 │   ├── controllers/sdv_vehicle/        Contrôleur C edge (I/O Webots + lockstep)
@@ -107,6 +124,17 @@ sdv-kuksa/
   canvas) : vue véhicule, jauges, pédales, caméra frontale et vue LiDAR. Se
   connecte au bridge sur `ws://127.0.0.1:8765` et bascule sur une simulation
   locale si le bridge n'est pas joignable.
+- `apps/sdv_command_bridge.py` : bridge WebSocket (RFC 6455) pour le dashboard
+  de commande web. Reçoit JSON du dashboard, appelle le HCP val.v2 `Actuate`
+  (mêmes VSS/types que `body_command_app.py` et `drive_app.py`), streame l'état
+  de conduite à ~12 Hz tant qu'un dashboard est connecté, et pousse l'état
+  body/drive au navigateur (`hello`/`state`/`ack`/`hcp`). Origin restreint aux
+  pages locales par défaut.
+- `apps/sdv_command_dashboard.html` : dashboard de commande web autonome
+  (HTML/CSS/JS/SVG) : vue véhicule cliquable, mode AUTO/MANUAL, volant
+  (auto-centrage), pédales, boîte R/N/1-6, feux, portes/fenêtres/hayon. Se
+  connecte au bridge sur `ws://127.0.0.1:8766` ; rejoue l'état à la demande
+  (`sync`) et accuse réception de chaque commande (`ack`).
 
 ## Signaux VSS exposés par la gateway
 
@@ -122,7 +150,7 @@ sdv-kuksa/
   `Vehicle.Body.Lights.DirectionIndicator.{Left,Right}.IsSignaling`,
   `Vehicle.Body.Windshield.Front.Wiping.Mode` (OFF/SLOW/MEDIUM/FAST)
 - Décision : `Vehicle.Chassis.SteeringWheel.Angle`,
-  `Vehicle.ADAS.CruiseControl.SpeedSet`, `Vehicle.ADAS.IsEngaged`
+  `Vehicle.ADAS.CruiseControl.SpeedSet`, `Vehicle.ADAS.CruiseControl.IsActive`
 
 ## Ports
 
@@ -134,6 +162,7 @@ sdv-kuksa/
 | Abstraction Gateway  | TCP 50051          |
 | KUKSA Databroker     | TCP 55555          |
 | Bridge WebSocket     | TCP 8765           |
+| Command Bridge WS    | TCP 8766           |
 | Dashboard HTTP       | TCP 8000 (optionnel)|
 | UDP contrôle driving | 6010 (magic drive) |
 | UDP contrôle body    | 6010 (magic body)  |
@@ -158,9 +187,62 @@ Dans ce mode, Webots gère throttle/rapport en interne. Les valeurs
 la télémétrie powertrain ne sont donc pas des mesures moteur réelles
 (`rpm`/`gear` sont volontairement `n/a`, `throttle`/`brake` restent à 0).
 
-Une version en **mode TORQUE** est prévue : elle exposera et pilotera
-brake/rapport/throttle directement, et permettra d'obtenir des valeurs
-moteur réelles côté télémétrie.
+## Pipeline de conduite manuelle (DRIVE_MODE)
+
+Le contrôleur `sdv_vehicle.c` expose le flag **`DRIVE_MODE`** (variable
+d'environnement, `0` = AUTO par défaut, `1` = MANUAL) :
+
+- **AUTO** : pipeline actuel (lockstep + `SdvCommand`, magic `SDVC`).
+- **MANUAL** : pipeline manuel. Le lockstep est désactivé ; la dernière
+  commande manuelle reçue est appliquée en watchdog asynchrone
+  (`COMMAND_TIMEOUT`), frein à fond sinon (fail-safe).
+
+```text
+Drive app (apps/drive_app.py : mode, throttle, brake, steer, boîte)
+  --gRPC val.v2 Actuate :50052--> HCP (DriveOrchestrator)
+  --gRPC ManualDriveService :50053--> ECU1 (clamp final + relais 50 Hz)
+  --UDP 6010 (magic SDVM, SdvManualCommand)--> sdv_vehicle.c --> vehicle
+```
+
+Le mode peut **aussi basculer dynamiquement sans relancer Webots** via le
+champ `mode` de `SdvManualCommand` (signal `Vehicle.DriveMode`) : `1` =
+MANUAL, `0` = AUTO (retour au pipeline cruise, le HCP DecisionMaker
+reprend la main).
+
+Signaux val.v2 acceptés par le HCP (mêmes conventions que `body_command_app.py`) :
+
+| Signal VSS | Type | Rôle |
+|------------|------|------|
+| `Vehicle.DriveMode` | uint32 | 0=AUTO, 1=MANUAL (bascule dynamique) |
+| `Vehicle.Chassis.Accelerator.PedalPosition` | uint32 | throttle, % 0..100 |
+| `Vehicle.Chassis.Brake.PedalPosition` | uint32 | brake, % 0..100 (prioritaire sur throttle) |
+| `Vehicle.Chassis.SteeringWheel.Angle` | float | degrés (HCP convertit en rad, clamp ±0.5 rad côté ECU1) |
+| `Vehicle.Powertrain.Transmission.SelectedGear` | int32 | -1=R, 0=N, 1..=avance (clamp sur `gearRatio` du Car PROTO) |
+
+Notes :
+- En MANUAL, Webots pilote directement throttle/brake/gear/steering en mode
+  TORQUE : `rpm`, `gear`, `throttle`, `brake` et `torque_nm` deviennent de
+  vraies mesures.
+- Les valeurs `Vehicle.DriveMode` sont propres au pipeline manuel (chemin
+  custom, non présent dans `vss/vss.json`) ; le serveur val.v2 du HCP est
+  local et ne valide pas les chemins contre le Databroker.
+- L'ECU1 relais la dernière commande manuelle à 50 Hz tant qu'elle est
+  fraîche (même semantics que le relais AUTO) ; le watchdog du contrôleur
+  coupe tout si l'app cesse d'émettre.
+- L'état de départ en MANUAL est `brake=100%` (freinage sécuritaire) :
+  envoyer `brake < 100` avant de doser le throttle.
+
+Lancement (instance complète, après recompilation du contrôleur) :
+
+```bash
+DRIVE_MODE=1 webots webots/worlds/city_original_dist.wbt
+# relancer aussi ECU1 et le HCP (nouveau service ManualDriveService / orchestrateur)
+python3 apps/drive_app.py            # GUI
+python3 apps/drive_app.py --test     # auto-test headless
+```
+
+Une version en **mode TORQUE** est également utilisée par le pipeline manuel
+(throttle/rapport/brake explicites). Le pipeline cruise reste inchangé.
 
 ## Prérequis
 
@@ -300,9 +382,10 @@ setsid -f python3 coprocessors/body/ecu4_body.py --gateway 127.0.0.1:50051 --grp
 sleep 3 && \
 setsid -f python3 hcp/hcp_orchestre.py --listen 127.0.0.1:50052 --ecu1 127.0.0.1:50053 --ecu4 127.0.0.1:50054 --gateway 127.0.0.1:50051 --target-speed 60.0 --logs >/tmp/sdv_hcp.log 2>&1 < /dev/null && \
 setsid -f python3 apps/sdv_dashboard_bridge.py --listen 127.0.0.1:8765 --broker 127.0.0.1:55555 --gateway 127.0.0.1:50051 --interval 0.1 --jpeg-quality 90 >/tmp/sdv_bridge.log 2>&1 < /dev/null && \
+setsid -f python3 apps/sdv_command_bridge.py --listen 127.0.0.1:8766 --hcp 127.0.0.1:50052 --rate 12.0 >/tmp/sdv_command_bridge.log 2>&1 < /dev/null && \
 setsid -f python3 -m http.server 8000 --directory apps >/tmp/sdv_http.log 2>&1 < /dev/null && \
 sleep 2 && \
-printf 'Pipeline lancé.\nDashboard : http://127.0.0.1:8000/sdv_monitoring_dashboard.html\nLogs      : /tmp/sdv_*.log\n'
+printf 'Pipeline lancé.\nDashboard monitoring : http://127.0.0.1:8000/sdv_monitoring_dashboard.html\nDashboard command    : http://127.0.0.1:8000/sdv_command_dashboard.html\nLogs                 : /tmp/sdv_*.log\n'
 ```
 
 ### Arrêt de l'instance
@@ -310,7 +393,7 @@ printf 'Pipeline lancé.\nDashboard : http://127.0.0.1:8000/sdv_monitoring_dashb
 Arrêt des processus du pipeline (libère les ports utilisés) :
 
 ```bash
-fuser -k 55555/tcp 50051/tcp 50052/tcp 50053/tcp 50054/tcp 8765/tcp 8000/tcp
+fuser -k 55555/tcp 50051/tcp 50052/tcp 50053/tcp 50054/tcp 8765/tcp 8766/tcp 8000/tcp
 pkill -x webots-bin
 ```
 
@@ -325,6 +408,52 @@ python3 apps/monitoring_system_app.py \
   --gateway 127.0.0.1:50051 \
   --rate 5.0
 ```
+
+### Drive app (drive_app.py)
+
+```bash
+cd /home/slaoui/sdv-kuksa
+# GUI (mode AUTO/MANUAL, sliders direction/throttle/brake, boîte R/N/1..6)
+python3 apps/drive_app.py --hcp 127.0.0.1:50052
+# auto-test headless : MANUAL -> gear 1 -> throttle 30% -> frein -> AUTO
+python3 apps/drive_app.py --test
+```
+
+Le contrôleur Webots doit être lancé avec `DRIVE_MODE=1` pour appliquer
+les commandes manuelles dès le départ (sinon, envoyer `Vehicle.DriveMode=1`
+depuis l'app bascule l'instance en MANUAL dynamiquement) :
+
+```bash
+DRIVE_MODE=1 webots webots/worlds/city_original_dist.wbt
+```
+
+ECU1 et le HCP doivent être relancés après la mise à jour du code (nouveau
+service `ManualDriveService` :50053 et orchestrateur drive côté HCP :50052).
+
+### Command dashboard (`sdv_command_dashboard.html` + `sdv_command_bridge.py`)
+
+Interface web de **commande complète** (body + conduite manuelle), équivalente aux
+deux apps Tkinter réunies : vue véhicule cliquable, mode AUTO/MANUAL, volant,
+pédales, boîte R/N/1-6, feux, portes/fenêtres/hayon.
+
+```bash
+cd /home/slaoui/sdv-kuksa
+# terminal 1 : bridge (Dashboard -> HCP val.v2 Actuate), stream ~12 Hz
+python3 apps/sdv_command_bridge.py --listen 127.0.0.1:8766 --hcp 127.0.0.1:50052
+# terminal 2 : servir la page, puis l'ouvrir dans le navigateur
+python3 -m http.server 8000 --directory apps
+xdg-open http://127.0.0.1:8000/sdv_command_dashboard.html
+# (le fichier peut aussi être ouvert directement en file://, l'origine `null` est acceptée)
+```
+
+Comme pour `drive_app.py`, les valeurs de conduite sont **streamées à 12 Hz**
+tant qu'au moins un dashboard est connecté ; fermer la page arrête le stream et
+le watchdog ECU1/contrôleur freine le véhicule (fail-safe). Le bridge écoute
+sur `ws://127.0.0.1:8766` (le bridge monitoring utilise 8765), filtre les
+origines non-locales (`--any-origin` pour désactiver), et accepte
+`--brake-on-disconnect` pour freiner d'urgence quand le dernier dashboard se
+déconnecte. `--test` exécute une séquence headless (n'utiliser que si le véhicule peut
+s'arrêter : le self-test freine puis repasse en cruise).
 
 ### Dashboard web (bridge + page HTML)
 
@@ -501,6 +630,18 @@ valeur utilisée quand le flag est omis.
 | `--interval` | `0.1` | Période de poll des signaux (s) |
 | `--jpeg-quality` | `90` | Qualité JPEG de secours si la frame n'est pas déjà JPEG (1-100) |
 
+### Command bridge (`apps/sdv_command_bridge.py`)
+
+| Flag | Défaut | Rôle |
+|------|--------|------|
+| `--listen` | `127.0.0.1:8766` | Adresse WebSocket d'écoute |
+| `--hcp` | `127.0.0.1:50052` | Adresse du HCP (val.v2 Actuate) |
+| `--timeout` | `1.0` | Timeout gRPC (s) |
+| `--rate` | `12.0` | Fréquence du stream de conduite (Hz) |
+| `--brake-on-disconnect` | off | Frein d'urgence quand le dernier dashboard se déconnecte |
+| `--any-origin` | off | Accepte les connexions depuis des pages web non-locales |
+| `--test` | off | Auto-test headless (n'utiliser que si le véhicule peut s'arrêter) |
+
 ### Outils (`apps/read_all_values.py`)
 
 | Flag | Défaut | Rôle |
@@ -516,5 +657,8 @@ utilisent `127.0.0.1:55555` en dur.
 ```bash
 cd /home/slaoui/sdv-kuksa
 python3 tests/test_protocol.py
+python3 tests/test_manual_protocol.py
+python3 tests/test_drive_orchestrator.py
+python3 tests/test_command_bridge.py
 python3 tests/test_decision_logic.py
 ```
