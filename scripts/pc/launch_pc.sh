@@ -3,18 +3,18 @@
 # sdv_kuksa - lancement du pipeline sur le PC (192.168.10.1)
 #
 # Usage :
-#   ./scripts/launch_pc.sh                  Lance tout, logs affichés ensuite
-#   ./scripts/launch_pc.sh --logs=ecu1,ecu3  N'afficher que ECU1 et ECU3
-#   ./scripts/launch_pc.sh --logs=none       Lance tout, n'affiche rien à la fin
-#   ./scripts/launch_pc.sh --no-kill         Ne tue pas les anciens processus d'abord
-#   ./scripts/launch_pc.sh --no-webots       N'ouvre pas Webots
-#   ./scripts/launch_pc.sh --no-monitoring   N'ouvre pas le bridge monitoring (8765)
-#   ./scripts/launch_pc.sh --no-command      N'ouvre pas le bridge cockpit (8766)
-#   ./scripts/launch_pc.sh --no-http         N'ouvre pas le http.server (:8000)
-#   ./scripts/launch_pc.sh --no-browser      N'ouvre pas les pages dans le navigateur
-#   ./scripts/launch_pc.sh --with-drive-app  Lance aussi l'app Tkinter
-#   ./scripts/launch_pc.sh --stop            Arrête les services PC du pipeline
-#   ./scripts/launch_pc.sh --check           Vérifie que les ports écoutent
+#   ./scripts/pc/launch_pc.sh                  Lance tout, logs affichés ensuite
+#   ./scripts/pc/launch_pc.sh --logs=ecu1,ecu3  N'afficher que ECU1 et ECU3
+#   ./scripts/pc/launch_pc.sh --logs=none       Lance tout, n'affiche rien à la fin
+#   ./scripts/pc/launch_pc.sh --no-kill         Ne tue pas les anciens processus d'abord
+#   ./scripts/pc/launch_pc.sh --no-webots       N'ouvre pas Webots
+#   ./scripts/pc/launch_pc.sh --no-monitoring   N'ouvre pas le bridge monitoring (8765)
+#   ./scripts/pc/launch_pc.sh --no-command      N'ouvre pas le bridge cockpit (8766)
+#   ./scripts/pc/launch_pc.sh --no-http         N'ouvre pas le http.server (:8000)
+#   ./scripts/pc/launch_pc.sh --no-browser      N'ouvre pas les pages dans le navigateur
+#   ./scripts/pc/launch_pc.sh --with-drive-app  Lance aussi l'app Tkinter
+#   ./scripts/pc/launch_pc.sh --stop            Arrête les services PC du pipeline
+#   ./scripts/pc/launch_pc.sh --check           Vérifie que les ports écoutent
 #
 # Ctrl+C : arrête TOUS les services du pipeline (plus seulement la vue logs).
 #

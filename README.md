@@ -77,7 +77,10 @@ sdv-kuksa/
 ├── bin/databroker                      Binaire KUKSA Databroker
 ├── docker/                             Configuration Databroker
 ├── docs/                               Documentation KUKSA et Webots
-└── scripts/                            Scripts utilitaires
+└── scripts/                            Scripts de lancement, répartis par machine
+    ├── nano/launch_nano.sh             Databroker, Gateway, HCP (sur le Nano)
+    ├── pc/launch_pc.sh                 Webots, ECUs, bridges, pages web (sur le PC)
+    └── README.md                       Partition PC vs Nano (déploiement 2 machines)
 ```
 
 ## Rôle des fichiers principaux
@@ -387,6 +390,37 @@ setsid -f python3 -m http.server 8000 --directory apps >/tmp/sdv_http.log 2>&1 <
 sleep 2 && \
 printf 'Pipeline lancé.\nDashboard monitoring : http://127.0.0.1:8000/sdv_monitoring_dashboard.html\nDashboard command    : http://127.0.0.1:8000/sdv_command_dashboard.html\nLogs                 : /tmp/sdv_*.log\n'
 ```
+
+### Déploiement distribué (PC + Jetson Nano)
+
+Répartition du système sur **deux machines** reliées en Ethernet direct
+(`192.168.10.0/24`, pas de routeur) :
+
+| Machine | Services |
+|---------|----------|
+| **PC hôte** `192.168.10.1` | Webots + contrôleur, ECU1..ECU4, bridges 8765/8766, `http.server` :8000, pages/apps |
+| **Jetson Nano** `192.168.10.2` | Databroker :55555, Abstraction Gateway :50051, HCP orchestrateur :50052 |
+
+Les scripts de lancement sont séparés par machine (voir `scripts/README.md`) :
+
+```bash
+# 1) sur le Nano (ssh slaoui@192.168.10.2)
+./scripts/nano/launch_nano.sh        # databroker → gateway → HCP (séquentiel, barre de progression, Ctrl+C pour tout arrêter)
+
+# 2) sur le PC
+./scripts/pc/launch_pc.sh            # Webots → ECU1..4 → bridges 8765/8766 → http.server :8000 → auto-open navigateur
+```
+
+Équivalent manuel détaillé : voir les sections 1–5 ci-dessus, en remplaçant
+`127.0.0.1` par `192.168.10.2` pour `--gateway/--broker/--dm/--hcp` côté PC,
+et `--grpc-listen 0.0.0.0:50053|50054` côté ECU1/ECU4. Le contrôleur Webots
+(`sdv_vehicle`) reste en loopback UDP ; toute la télémétrie traverse le câble
+PC → Nano.
+
+Prérequis côté Nano (Ubuntu 20.04, aarch64) : `.venv` avec `grpcio` et
+`protobuf` (voir `scripts/README.md`) ; `bin/databroker` = binaire ARM64
+officiel (`databroker-arm64-0.7.1.tar.gz`). Le déploiement se fait par `rsync`
+du repo (sans `.venv`, `.git`, `kuksa-databroker`, `bin/databroker*`).
 
 ### Arrêt de l'instance
 

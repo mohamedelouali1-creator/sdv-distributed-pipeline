@@ -3,13 +3,13 @@
 # sdv_kuksa - lancement du pipeline sur le JETSON NANO (192.168.10.2)
 #
 # Usage :
-#   ./scripts/launch_nano.sh                 Lance tout, logs affichés ensuite
-#   ./scripts/launch_nano.sh --logs=hcp      N'afficher que le HCP (+ databroker/gateway off)
-#   ./scripts/launch_nano.sh --logs=gateway,hcp
-#   ./scripts/launch_nano.sh --logs=none     Lance tout, n'affiche rien à la fin
-#   ./scripts/launch_nano.sh --no-kill       Ne tue pas les anciens processus d'abord
-#   ./scripts/launch_nano.sh --stop          Arrête les services Nano du pipeline
-#   ./scripts/launch_nano.sh --check         Vérifie que les ports 55555/50051/50052 écoutent
+#   ./scripts/nano/launch_nano.sh                 Lance tout, logs affichés ensuite
+#   ./scripts/nano/launch_nano.sh --logs=hcp      N'afficher que le HCP (+ databroker/gateway off)
+#   ./scripts/nano/launch_nano.sh --logs=gateway,hcp
+#   ./scripts/nano/launch_nano.sh --logs=none     Lance tout, n'affiche rien à la fin
+#   ./scripts/nano/launch_nano.sh --no-kill       Ne tue pas les anciens processus d'abord
+#   ./scripts/nano/launch_nano.sh --stop          Arrête les services Nano du pipeline
+#   ./scripts/nano/launch_nano.sh --check         Vérifie que les ports 55555/50051/50052 écoutent
 #
 # Ctrl+C : arrête TOUS les services du pipeline (plus seulement la vue logs).
 #
