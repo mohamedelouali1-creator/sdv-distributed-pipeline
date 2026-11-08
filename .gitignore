@@ -38,3 +38,6 @@ webots/worlds/.*.wbproj
 
 # Local documents
 EL_OUALI_*.pdf
+
+# Release artefacts ARM64 (Jetson Nano), not source
+aarch64-databrocker-bin/
